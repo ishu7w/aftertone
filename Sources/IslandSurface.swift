@@ -773,14 +773,22 @@ private struct IslandPlaybackBars: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private func barHeight(at time: TimeInterval, index: Int) -> CGFloat {
+        guard playing && !reduceMotion else { return 7.5 }
+        let offset = Double(index)
+        let phase = time * (8 + offset) + offset * 1.9
+        let wave = (sin(phase) + 1) / 2
+        return CGFloat(4 + 10 * sqrt(wave))
+    }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !playing || reduceMotion)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2) {
                 ForEach(0..<5) { index in
-                    let wave = (sin(time * (8 + Double(index)) + Double(index) * 1.9) + 1) / 2
-                    let height = playing && !reduceMotion ? 4 + 10 * sqrt(wave) : 7.5
-                    Capsule().fill(tint).frame(width: 2.3, height: height)
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: 2.3, height: barHeight(at: time, index: index))
                 }
             }.frame(width: 20, height: 15)
         }.accessibilityHidden(true)
