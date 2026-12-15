@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Aftertone</string>
+	<key>CFBundleExecutable</key>
+	<string>NeedleReplica</string>
+	<key>CFBundleIconFile</key>
+	<string>Aftertone.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.allmac.needle-replica</string>
+	<key>CFBundleName</key>
+	<string>Aftertone</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.3.0</string>
+	<key>CFBundleVersion</key>
+	<string>3</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Read and control Spotify and Music, and video in the selected Safari or Chrome tab when browser playback is enabled.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>React to playback for the equalizer and screen lighting.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Show upcoming events in the island.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Show upcoming events in the island.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Show a live mirror when you open it.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Show local weather in the island.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Show local weather in the island.</string>
+</dict>
+</plist>

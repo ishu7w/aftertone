@@ -1,0 +1,689 @@
+import AppKit
+import CoreAudio
+import os
+
+@MainActor
+final class SystemFeatures: ObservableObject {
+    private static let spotifyRouteLog = Logger(subsystem: "local.allmac.needle-replica", category: "SpotifyEQ")
+    @Published private(set) var glowStatus = ""
+    @Published private(set) var keyStatus = ""
+    @Published private(set) var outputName = "System Output"
+    @Published private(set) var usingHeadphones = false
+
+    @Published private(set) var soundStatus = "Uses the equalizer in Music."
+    @Published private(set) var spotifyEQStatus = ""
+
+    private let defaults = UserDefaults.standard
+    private var glowWindows: [NSWindow] = []
+    private var glowViews: [GlowView] = []
+    private var glowTimer: Timer?
+    private var previewEnd = 0.0
+    private var rimIslandWidth: CGFloat?
+    private var meter: AudioLevelMeter?
+    private var meterStartup: Task<Void, Never>?
+    private var meterStartupNotice: Task<Void, Never>?
+    private var meterStartupDelayed = false
+    private var meterError: String?
+    private var mediaPlaying: Bool?
+    private let equalizer = MusicEqualizer()
+    private var equalizerUpdate: Task<Void, Never>?
+    private var musicObserver: NSObjectProtocol?
+    private var quitObserver: NSObjectProtocol?
+    private var lastEQSettings: EqualizerSettings?
+    private var spotifyEqualizer: SpotifyEqualizerRoute?
+    private var spotifyWatchdog: Timer?
+    private var spotifyRouteFailure: String?
+    private var spotifyPlaying: Bool?
+    private var spotifyProcess: pid_t?
+    private var spotifyBands: [Double]?
+    private var spotifyStartedAt = 0.0
+    private var keyboardLocal: Any?
+    private var keyboardGlobal: Any?
+    private var keyBuddyWindow: NSWindow?
+    private var keyBuddyHide: DispatchWorkItem?
+    private var screenObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
+    private var defaultsObserver: NSObjectProtocol?
+    private var outputListener: AudioObjectPropertyListenerBlock?
+    private var sourceListener: AudioObjectPropertyListenerBlock?
+    private var observedOutput = AudioObjectID(kAudioObjectUnknown)
+    private var locked = false
+    private var lockObserver: NSObjectProtocol?
+    private var unlockObserver: NSObjectProtocol?
+    private var artworkTint = NSColor(srgbRed: 0.32, green: 0.77, blue: 1, alpha: 1)
+    private lazy var keySamples = KeyboardSamples()
+
+    init() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resetGlowWindows() }
+        }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+                if self?.soundStatus.hasPrefix("Connect Music") == true { self?.updateEqualizer(force: true) }
+            }
+        }
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        musicObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let application = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if application?.bundleIdentifier == "com.apple.Music" {
+                Task { @MainActor in self?.updateEqualizer(force: true) }
+            } else if application?.bundleIdentifier == "com.spotify.client" {
+                Task { @MainActor in self?.updateSpotifyEqualizer() }
+            }
+        }
+        quitObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let application = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if application?.bundleIdentifier == "com.spotify.client" {
+                Task { @MainActor in self?.updateSpotifyEqualizer() }
+            }
+        }
+        let center = DistributedNotificationCenter.default()
+        lockObserver = center.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.locked = true
+                if self?.defaults.bool(forKey: "lockSound") == true { self?.previewLockSound(unlock: false) }
+                self?.refresh()
+            }
+        }
+        unlockObserver = center.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.locked = false
+                if self?.defaults.bool(forKey: "unlockSound") == true { self?.previewLockSound(unlock: true) }
+                self?.refresh()
+            }
+        }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in
+                self?.readOutput()
+                if self?.spotifyEqualizer != nil {
+                    self?.closeSpotifyRoute()
+                    self?.updateSpotifyEqualizer()
+                }
+            }
+        }
+        outputListener = listener
+        var address = Self.defaultOutputAddress
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        sourceListener = { [weak self] _, _ in
+            Task { @MainActor in self?.readOutput() }
+        }
+        readOutput()
+    }
+
+    deinit {
+        for observer in [screenObserver, activationObserver, defaultsObserver].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        for observer in [lockObserver, unlockObserver].compactMap({ $0 }) {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+        for observer in [musicObserver, quitObserver].compactMap({ $0 }) {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        spotifyWatchdog?.invalidate()
+        equalizerUpdate?.cancel()
+        if let keyboardLocal { NSEvent.removeMonitor(keyboardLocal) }
+        if let keyboardGlobal { NSEvent.removeMonitor(keyboardGlobal) }
+        if let outputListener {
+            var address = Self.defaultOutputAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, outputListener)
+        }
+        if let sourceListener, observedOutput != kAudioObjectUnknown {
+            var address = Self.outputSourceAddress
+            AudioObjectRemovePropertyListenerBlock(observedOutput, &address, .main, sourceListener)
+        }
+        glowTimer?.invalidate()
+    }
+
+    private var glowEnabledForSession: Bool {
+        if locked { return defaults.bool(forKey: "glowOnLock") && mediaPlaying == true }
+        return defaults.bool(forKey: "glowEnabled")
+    }
+
+    func refresh() {
+        updateKeyboard()
+        updateEqualizer()
+        updateSpotifyEqualizer()
+        let enabled = defaults.bool(forKey: "glowEnabled")
+        let visible = glowEnabledForSession
+        let isPreview = previewEnd > ProcessInfo.processInfo.systemUptime
+        let reactive = defaults.string(forKey: "glowMotion") != "Steady"
+        if visible && reactive {
+            if #available(macOS 14.2, *) {
+                if meter == nil && meterError == nil && meterStartup == nil {
+                    startGlowMeter()
+                }
+            } else {
+                meterError = "Audio response requires macOS 14.2 or later."
+            }
+        } else {
+            meter = nil
+            meterError = nil
+        }
+        let status: String
+        if !enabled && !visible { status = "" }
+        else if let meterError { status = "Steady glow · \(meterError)" }
+        else if reactive && meterStartup != nil {
+            status = meterStartupDelayed ? "Steady glow · Still waiting for system audio." : "Connecting to system audio…"
+        }
+        else if reactive { status = "Reacts to system audio when macOS grants audio access." }
+        else { status = "Steady glow" }
+        if glowStatus != status { glowStatus = status }
+
+        if visible || isPreview {
+            let level: NSWindow.Level = locked ? .screenSaver : .statusBar
+            if glowWindows.isEmpty { createGlowWindows(level: level) }
+            glowWindows.forEach { if $0.level != level { $0.level = level } }
+            let needsUpdates = isPreview || (reactive && meter != nil && mediaPlaying != false)
+            if !needsUpdates {
+                glowTimer?.invalidate()
+                glowTimer = nil
+            }
+            if needsUpdates && glowTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.renderGlow() }
+                }
+                timer.tolerance = 0.004
+                RunLoop.main.add(timer, forMode: .common)
+                glowTimer = timer
+            }
+            renderGlow()
+        } else {
+            glowTimer?.invalidate()
+            glowTimer = nil
+            closeGlowWindows()
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func startGlowMeter() {
+        // Core Audio can wait for the device or permission while starting the tap.
+        meterStartupNotice = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self else { return }
+            self.meterStartupDelayed = true
+            self.refresh()
+        }
+        meterStartup = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try SystemAudioMeter() }
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.meterStartup = nil
+            self.meterStartupNotice?.cancel()
+            self.meterStartupNotice = nil
+            self.meterStartupDelayed = false
+            if self.glowEnabledForSession,
+               self.defaults.string(forKey: "glowMotion") != "Steady" {
+                switch result {
+                case .success(let meter):
+                    meter.setAnalyzing(self.mediaPlaying != false)
+                    self.meter = meter
+                case .failure(let error): self.meterError = error.localizedDescription
+                }
+            }
+            self.refresh()
+        }
+    }
+
+    func previewGlow() {
+        previewEnd = ProcessInfo.processInfo.systemUptime + 1.15
+        refresh()
+    }
+
+    func setMediaPlaying(_ playing: Bool?) {
+        guard mediaPlaying != playing else { return }
+        mediaPlaying = playing
+        meter?.setAnalyzing(playing != false)
+        if locked || (defaults.bool(forKey: "glowEnabled") && defaults.string(forKey: "glowMotion") != "Steady") {
+            refresh()
+        }
+    }
+
+    func setArtwork(_ image: NSImage?) {
+        guard let color = averageAlbumColor(image) else {
+            artworkTint = NSColor(srgbRed: 0.32, green: 0.77, blue: 1, alpha: 1)
+            if !glowViews.isEmpty { renderGlow() }
+            return
+        }
+        let saturation = max(0.38, color.saturationComponent)
+        artworkTint = NSColor(hue: color.hueComponent, saturation: saturation, brightness: 1, alpha: 1)
+        if !glowViews.isEmpty { renderGlow() }
+    }
+
+    func requestKeyAccess() {
+        _ = CGRequestListenEventAccess()
+        updateKeyboard()
+    }
+
+    func previewLockSound(unlock: Bool) {
+        keySamples.play(style: unlock ? "Office" : "Retro", variant: unlock ? 1 : 0)
+        if unlock {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) { [weak self] in
+                self?.keySamples.play(style: "Office", variant: 2)
+            }
+        }
+    }
+
+    func retryEqualizer() { updateEqualizer(force: true) }
+
+    func retrySpotifyEqualizer() {
+        closeSpotifyRoute()
+        spotifyRouteFailure = nil
+        updateSpotifyEqualizer()
+    }
+
+    private var quitting = false
+
+    func restoreMusicBeforeQuit() async {
+        quitting = true
+        equalizerUpdate?.cancel()
+        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first?.processIdentifier
+        soundStatus = await equalizer.apply(EqualizerSettings(enabled: false, bands: []), to: pid)
+    }
+
+    func stop() {
+        closeSpotifyRoute()
+        meterStartup?.cancel()
+        meterStartup = nil
+        meterStartupNotice?.cancel()
+        meterStartupNotice = nil
+        meterStartupDelayed = false
+        glowTimer?.invalidate()
+        glowTimer = nil
+        meter = nil
+        closeGlowWindows()
+    }
+
+    func setSpotifyPlaying(_ playing: Bool?) {
+        guard spotifyPlaying != playing else { return }
+        spotifyPlaying = playing
+        updateSpotifyEqualizer()
+    }
+
+    private func updateSpotifyEqualizer() {
+        let enabled = defaults.bool(forKey: "soundEnabled") && defaults.bool(forKey: "spotifyEQEnabled")
+        guard enabled else {
+            closeSpotifyRoute()
+            spotifyRouteFailure = nil
+            setSpotifyStatus("")
+            return
+        }
+        guard #available(macOS 14.2, *) else {
+            setSpotifyStatus("Spotify equalization requires macOS 14.2 or later.")
+            return
+        }
+        if let spotifyRouteFailure {
+            setSpotifyStatus(spotifyRouteFailure)
+            return
+        }
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").first?.processIdentifier else {
+            closeSpotifyRoute()
+            setSpotifyStatus("Open Spotify to use its equalizer.")
+            return
+        }
+        guard spotifyPlaying != false else {
+            closeSpotifyRoute()
+            setSpotifyStatus("Play a song in Spotify to start its equalizer.")
+            return
+        }
+        let bands = (0..<5).map { defaults.double(forKey: "eqBand\($0)") }
+        if pid != spotifyProcess { closeSpotifyRoute() }
+        if let spotifyEqualizer {
+            if bands != spotifyBands {
+                spotifyEqualizer.configure(bands)
+                spotifyBands = bands
+            }
+            return
+        }
+
+        do {
+            spotifyEqualizer = try SpotifyEqualizer(pid: pid, bands: bands)
+            spotifyProcess = pid
+            spotifyBands = bands
+            spotifyStartedAt = ProcessInfo.processInfo.systemUptime
+            setSpotifyStatus("Play Spotify and allow system audio access.")
+            let watchdog = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkSpotifyRoute() }
+            }
+            RunLoop.main.add(watchdog, forMode: .common)
+            spotifyWatchdog = watchdog
+        } catch SpotifyEqualizer.Error.unavailable {
+            setSpotifyStatus("Play a song in Spotify, then retry.")
+        } catch {
+            stopSpotifyAfterFailure(error.localizedDescription)
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func checkSpotifyRoute() {
+        guard let spotifyEqualizer else { return }
+        do {
+            if try spotifyEqualizer.updateRoute() {
+                setSpotifyStatus("Equalizer active in Spotify.")
+            } else if ProcessInfo.processInfo.systemUptime - spotifyStartedAt > 22 {
+                stopSpotifyAfterFailure("No Spotify audio received. Play a song, check macOS audio access, then retry.")
+            }
+        } catch SpotifyEqualizer.Error.suspended {
+            closeSpotifyRoute()
+            setSpotifyStatus("Spotify returned to its normal audio output.")
+        } catch {
+            stopSpotifyAfterFailure(error.localizedDescription)
+        }
+    }
+
+    private func setSpotifyStatus(_ status: String) {
+        guard spotifyEQStatus != status else { return }
+        spotifyEQStatus = status
+        if !status.isEmpty {
+            Self.spotifyRouteLog.notice("\(status, privacy: .public)")
+        }
+    }
+
+    private func stopSpotifyAfterFailure(_ message: String) {
+        closeSpotifyRoute()
+        spotifyRouteFailure = message
+        setSpotifyStatus(message)
+    }
+
+    private func closeSpotifyRoute() {
+        spotifyWatchdog?.invalidate()
+        spotifyWatchdog = nil
+        spotifyEqualizer?.stop()
+        spotifyEqualizer = nil
+        spotifyProcess = nil
+        spotifyBands = nil
+    }
+
+    private func updateEqualizer(force: Bool = false) {
+        guard !quitting else { return }
+        let settings = EqualizerSettings(enabled: defaults.bool(forKey: "soundEnabled"),
+                                         bands: (0..<5).map { defaults.double(forKey: "eqBand\($0)") })
+        guard force || settings != lastEQSettings else { return }
+        lastEQSettings = settings
+        equalizerUpdate?.cancel()
+        let process = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first
+        let pid = process?.processIdentifier
+        equalizerUpdate = Task { [weak self, equalizer] in
+            do { try await Task.sleep(nanoseconds: 200_000_000) }
+            catch { return }
+            let status = await equalizer.apply(settings, to: pid)
+            guard !Task.isCancelled, let self, self.soundStatus != status else { return }
+            self.soundStatus = status
+        }
+    }
+
+    func previewKey() {
+        keySamples.play(style: defaults.string(forKey: "keyStyle") ?? "Office", variant: 0)
+    }
+
+    private func updateKeyboard() {
+        let enabled = !locked && (defaults.bool(forKey: "keysEnabled") || defaults.bool(forKey: "keyBuddy"))
+        if !defaults.bool(forKey: "keyBuddy") { keyBuddyWindow?.orderOut(nil) }
+        let allowed = CGPreflightListenEventAccess()
+        if enabled && keyboardLocal == nil {
+            keyboardLocal = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if !event.isARepeat && event.modifierFlags.intersection([.command, .control]).isEmpty {
+                    self?.playKeystroke()
+                }
+                return event
+            }
+        } else if !enabled, let keyboardLocal {
+            NSEvent.removeMonitor(keyboardLocal)
+            self.keyboardLocal = nil
+        }
+        if enabled && allowed && keyboardGlobal == nil {
+            keyboardGlobal = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard !event.isARepeat && event.modifierFlags.intersection([.command, .control]).isEmpty else { return }
+                Task { @MainActor in self?.playKeystroke() }
+            }
+        } else if (!enabled || !allowed), let keyboardGlobal {
+            NSEvent.removeMonitor(keyboardGlobal)
+            self.keyboardGlobal = nil
+        }
+        let status = !enabled ? "" : keyboardGlobal == nil ? "Allow Input Monitoring to use Keys in other apps." : "Keys are active."
+        if keyStatus != status { keyStatus = status }
+    }
+
+    private func playKeystroke() {
+        guard !locked else { return }
+        if defaults.bool(forKey: "keysEnabled") {
+            keySamples.play(style: defaults.string(forKey: "keyStyle") ?? "Office", variant: Int.random(in: 0..<4))
+        }
+        if defaults.bool(forKey: "keyBuddy") { flashKeyBuddy() }
+    }
+
+    private func flashKeyBuddy() {
+        guard !locked, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        let frame = CGRect(x: screen.visibleFrame.maxX - 88, y: screen.visibleFrame.minY + 20, width: 62, height: 54)
+        if keyBuddyWindow == nil {
+            let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.isOpaque = false
+            window.hasShadow = true
+            window.backgroundColor = .clear
+            window.ignoresMouseEvents = true
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            window.level = .floating
+            let keycap = NSVisualEffectView(frame: CGRect(origin: .zero, size: frame.size))
+            keycap.material = .hudWindow
+            keycap.state = .active
+            keycap.blendingMode = .behindWindow
+            keycap.wantsLayer = true
+            keycap.layer?.cornerRadius = 13
+            keycap.layer?.masksToBounds = true
+            keycap.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            keycap.layer?.borderWidth = 1
+            let face = NSTextField(labelWithString: "⌨")
+            face.textColor = .white
+            face.font = .systemFont(ofSize: 24, weight: .semibold)
+            face.alignment = .center
+            face.frame = CGRect(x: 0, y: 10, width: 62, height: 32)
+            face.setAccessibilityLabel("Typing buddy")
+            keycap.addSubview(face)
+            window.contentView = keycap
+            keyBuddyWindow = window
+        }
+        guard let window = keyBuddyWindow else { return }
+        if window.frame != frame { window.setFrame(frame, display: false) }
+        if !window.isVisible { window.orderFrontRegardless() }
+        keyBuddyHide?.cancel()
+        let hide = DispatchWorkItem { [weak window] in window?.orderOut(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: hide)
+        keyBuddyHide = hide
+    }
+
+    func restoreLockedGlow() {
+        if locked && glowEnabledForSession { glowWindows.forEach { $0.orderFrontRegardless() } }
+    }
+
+    private func createGlowWindows(level: NSWindow.Level) {
+        for screen in NSScreen.screens {
+            let view = GlowView(frame: CGRect(origin: .zero, size: screen.frame.size))
+            if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+                view.physicalNotch = CGSize(width: max(0, right.minX - left.maxX), height: screen.safeAreaInsets.top)
+            }
+            let window = NSWindow(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
+            window.setFrame(screen.frame, display: false)
+            window.isReleasedWhenClosed = false
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.canBecomeVisibleWithoutLogin = true
+            window.ignoresMouseEvents = true
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            window.level = level
+            window.contentView = view
+            window.orderFrontRegardless()
+            glowWindows.append(window)
+            glowViews.append(view)
+        }
+    }
+
+    func setRimIslandWidth(_ width: CGFloat?) {
+        guard rimIslandWidth != width else { return }
+        rimIslandWidth = width
+        if !glowViews.isEmpty { renderGlow() }
+    }
+
+    private func closeGlowWindows() {
+        glowWindows.forEach { $0.close() }
+        glowWindows.removeAll()
+        glowViews.removeAll()
+    }
+
+    private func resetGlowWindows() {
+        closeGlowWindows()
+        refresh()
+    }
+
+    private func renderGlow() {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let remaining = previewEnd - uptime
+        if previewEnd > 0, remaining <= 0 {
+            previewEnd = 0
+            refresh()
+            return
+        }
+        let brightness = setting("glowBrightness", fallback: 0.6)
+        let thickness = setting("glowThickness", fallback: 0.35)
+        let reactive = defaults.string(forKey: "glowMotion") != "Steady"
+        let intensity: CGFloat
+        if remaining > 0 {
+            intensity = max(0.42, brightness) * min(1, max(0, remaining / 0.56))
+        } else if reactive, mediaPlaying == false || (meterStartup != nil && !meterStartupDelayed) {
+            intensity = 0
+        } else if reactive, let meter {
+            let pulse = CGFloat(meter.beatPulse())
+            intensity = brightness * pulse
+        } else {
+            intensity = brightness * 0.68
+        }
+        let style = defaults.string(forKey: "glowStyle") ?? "Edges"
+        let color: NSColor
+        if defaults.string(forKey: "glowColors") == "My Own" {
+            color = NSColor(hue: setting("glowHue", fallback: 0.55), saturation: 0.68, brightness: 1, alpha: 1)
+        } else {
+            color = artworkTint
+        }
+        let sweep = style == "Rim" && (remaining > 0 || (reactive && meter != nil))
+        let phase = sweep ? uptime.truncatingRemainder(dividingBy: 8) / 8 : nil
+        for view in glowViews {
+            view.update(style: style, tint: color, thickness: thickness, intensity: intensity, rimPhase: phase,
+                        islandWidth: rimIslandWidth)
+        }
+    }
+
+    private func setting(_ key: String, fallback: Double) -> CGFloat {
+        guard defaults.object(forKey: key) != nil else { return fallback }
+        return max(0, min(1, defaults.double(forKey: key)))
+    }
+
+    nonisolated private static var defaultOutputAddress: AudioObjectPropertyAddress {
+        .init(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+              mElement: kAudioObjectPropertyElementMain)
+    }
+
+    nonisolated private static var outputSourceAddress: AudioObjectPropertyAddress {
+        .init(mSelector: kAudioDevicePropertyDataSource, mScope: kAudioDevicePropertyScopeOutput,
+              mElement: kAudioObjectPropertyElementMain)
+    }
+
+    struct AudioOutput: Identifiable {
+        let id: AudioObjectID
+        let name: String
+        let selected: Bool
+    }
+
+    func audioOutputs() -> [AudioOutput] {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr,
+              size >= MemoryLayout<AudioObjectID>.stride else { return [] }
+        var devices = [AudioObjectID](repeating: kAudioObjectUnknown,
+                                     count: Int(size) / MemoryLayout<AudioObjectID>.stride)
+        let status = devices.withUnsafeMutableBytes { buffer -> OSStatus in
+            guard let storage = buffer.baseAddress else { return kAudioHardwareBadPropertySizeError }
+            return AudioObjectGetPropertyData(system, &address, 0, nil, &size, storage)
+        }
+        guard status == noErr else { return [] }
+        let current = defaultOutput()
+        address.mSelector = kAudioDevicePropertyStreams
+        address.mScope = kAudioDevicePropertyScopeOutput
+        return devices.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride).compactMap { device in
+            var streamBytes: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &streamBytes) == noErr,
+                  streamBytes > 0, let name = audioName(device) else { return nil }
+            return AudioOutput(id: device, name: name, selected: device == current)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    @discardableResult
+    func selectAudioOutput(_ id: AudioObjectID) -> Bool {
+        guard let output = audioOutputs().first(where: { $0.id == id }) else { return false }
+        if output.selected { return true }
+        var address = Self.defaultOutputAddress
+        var device = id
+        guard AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                         UInt32(MemoryLayout<AudioObjectID>.size), &device) == noErr else { return false }
+        readOutput()
+        return true
+    }
+
+    private func defaultOutput() -> AudioObjectID {
+        var address = Self.defaultOutputAddress
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else {
+            return kAudioObjectUnknown
+        }
+        return device
+    }
+
+    private func audioName(_ device: AudioObjectID) -> String? {
+        var address = Self.defaultOutputAddress
+        address.mSelector = kAudioObjectPropertyName
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var name: Unmanaged<CFString>?
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return nil }
+        return name?.takeRetainedValue() as String?
+    }
+
+    private func readOutput() {
+        let device = defaultOutput()
+        var address = Self.outputSourceAddress
+        if let sourceListener, device != observedOutput {
+            if observedOutput != kAudioObjectUnknown {
+                AudioObjectRemovePropertyListenerBlock(observedOutput, &address, .main, sourceListener)
+            }
+            observedOutput = kAudioObjectUnknown
+            if device != kAudioObjectUnknown, AudioObjectHasProperty(device, &address),
+               AudioObjectAddPropertyListenerBlock(device, &address, .main, sourceListener) == noErr {
+                observedOutput = device
+            }
+        }
+        outputName = audioName(device) ?? "System Output"
+        var source: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let headphonesPort: UInt32 = 0x6864706E // 'hdpn'
+        let hasHeadphonesPort = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &source) == noErr && source == headphonesPort
+        let nameLowercase = outputName.lowercased()
+        usingHeadphones = hasHeadphonesPort || ["airpods", "headphone", "headset", "earbuds"].contains { nameLowercase.contains($0) }
+    }
+}

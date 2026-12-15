@@ -1,0 +1,18 @@
+# Aftertone data and permissions
+
+Aftertone has no account or built-in analytics service. Features use macOS permissions. You can turn features off in Aftertone and review access in System Settings → Privacy & Security.
+
+| Feature | Data and destination |
+| --- | --- |
+| Playback | Automation reads playback details and sends controls to running players. Spotify artwork is downloaded from scdn.co or its subdomains. Music supplies artwork locally. |
+| Synchronized lyrics | Enabling retrieval, including through lock-screen lyrics, sends song title, artist, album and duration to LRCLIB. Imported timed lyrics take priority. Browser video titles are excluded from this lookup. |
+| Browser controls | Optional JavaScript via Apple Events reads the selected tab’s video timing, title, artist and a locally computed identifier in Safari or Chrome. Turning off the feature stops polling. The browser’s JavaScript permission is separate and remains set until you change it. |
+| Weather | Selecting weather uses Location Services and sends latitude and longitude rounded to one decimal place to Open-Meteo. |
+| Calendar and Mirror | The calendar view requests calendar access for upcoming events. Mirror uses a local camera preview. Neither feature uploads content. |
+| Sound and Beat Glow | Audio taps process playback in memory. Music EQ can create a preset named Needle Replica. The app attempts to restore the previous selection when disabled or on normal quit. |
+| Keys | Input Monitoring lets key presses trigger local sounds and animation outside Aftertone. Aftertone does not save or transmit typed characters. Monitoring pauses during detected screen lock. |
+| Desktop and lock | Artwork, song names and lyrics can be visible to others. Turn off these surfaces for privacy. |
+
+Network providers receive normal request details including your IP address. The app uses an ephemeral session without a persistent HTTP cache or cookie store. Provider retention is outside Aftertone’s control.
+
+Settings and Island notes are stored locally in the preferences domain `local.allmac.needle-replica`. Clear notes in the Island. Imported timed lyrics are stored under `~/Library/Application Support/Needle Replica/Lyrics/`. To remove imports, quit Aftertone and move the corresponding files to Trash. To uninstall, turn off Launch at Login and the equalizer, quit and remove the app. Preferences and imports can survive removal.
