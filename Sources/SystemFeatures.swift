@@ -4,7 +4,7 @@ import os
 
 @MainActor
 final class SystemFeatures: ObservableObject {
-    private static let spotifyRouteLog = Logger(subsystem: "local.allmac.needle-replica", category: "SpotifyEQ")
+    private static let spotifyRouteLog = Logger(subsystem: "io.github.ishu7w.Aftertone", category: "SpotifyEQ")
     @Published private(set) var glowStatus = ""
     @Published private(set) var keyStatus = ""
     @Published private(set) var outputName = "System Output"
@@ -188,12 +188,13 @@ final class SystemFeatures: ObservableObject {
             if glowWindows.isEmpty { createGlowWindows(level: level) }
             glowWindows.forEach { if $0.level != level { $0.level = level } }
             let needsUpdates = isPreview || (reactive && meter != nil && mediaPlaying != false)
-            if !needsUpdates {
+            let interval = defaults.bool(forKey: "lowPower") ? 1.0 / 15 : 1.0 / 30
+            if !needsUpdates || glowTimer.map({ $0.timeInterval != interval }) == true {
                 glowTimer?.invalidate()
                 glowTimer = nil
             }
             if needsUpdates && glowTimer == nil {
-                let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.renderGlow() }
                 }
                 timer.tolerance = 0.004

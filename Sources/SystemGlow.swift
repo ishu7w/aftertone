@@ -88,7 +88,7 @@ final class SystemAudioMeter: AudioLevelMeter {
 
         let configuration: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Aftertone Beat Glow",
-            kAudioAggregateDeviceUIDKey: "Needle.Glow.\(UUID().uuidString)",
+            kAudioAggregateDeviceUIDKey: "Aftertone.Glow.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceTapListKey: [[

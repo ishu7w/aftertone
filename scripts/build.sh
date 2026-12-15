@@ -16,7 +16,7 @@ build_dir=$(mktemp -d "$PWD/.build/compile.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 app="$build_dir/Aftertone.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-binary="$app/Contents/MacOS/NeedleReplica"
+binary="$app/Contents/MacOS/Aftertone"
 mkdir "$build_dir/Aftertone.iconset"
 xcrun swift scripts/AppIcon.swift "$build_dir/Aftertone.iconset"
 iconutil -c icns "$build_dir/Aftertone.iconset" -o "$app/Contents/Resources/Aftertone.icns"
@@ -40,10 +40,16 @@ codesign --force --sign - --options runtime --entitlements Resources/Entitlement
 codesign --verify --strict "$app"
 # Keep previous outputs until the replacement has compiled and passed verification.
 symbols="$(dirname "$out")/Symbols"
-backup=$(mktemp -d "$PWD/.build/previous.XXXXXX")
+# Rotate a single generated backup for this architecture. Leave earlier, unowned folders alone.
+backup="$(dirname "$out")/previous-build"
+if [[ -e "$backup" ]]; then
+    [[ -f "$backup/.aftertone-backup" ]] || { echo "Unexpected backup directory: $backup" >&2; exit 1; }
+    mv "$backup" "$build_dir/expired-backup"
+fi
+mkdir "$backup"
+touch "$backup/.aftertone-backup"
 if [[ -e "$out" ]]; then mv "$out" "$backup/Aftertone.app"; fi
 if [[ -e "$symbols" ]]; then mv "$symbols" "$backup/Symbols"; fi
 mv "$app" "$out"
 mv "$build_dir/Symbols" "$symbols"
-rmdir "$backup" 2>/dev/null || echo "Previous build retained in $backup"
 printf '%s\n' "$out"

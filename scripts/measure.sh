@@ -4,7 +4,7 @@ set -euo pipefail
 pid=${1:?Pass the Aftertone process ID}
 seconds=${2:-30}
 [[ "$pid" =~ ^[1-9][0-9]*$ && "$seconds" =~ ^[1-9][0-9]*$ ]] || exit 2
-[[ "$(ps -p "$pid" -o comm=)" == */Aftertone.app/Contents/MacOS/NeedleReplica ]] || {
+[[ "$(ps -p "$pid" -o comm=)" == */Aftertone.app/Contents/MacOS/Aftertone ]] || {
     echo "Expected an Aftertone process" >&2; exit 1;
 }
 samples=$(mktemp -d)

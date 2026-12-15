@@ -12,11 +12,17 @@ private final class SettingsWindow: NSWindow {
     }
 }
 
-@main @MainActor
-enum NeedleReplica {
+#if !AFTERTONE_TEST
+@main
+#endif
+@MainActor
+enum Aftertone {
     static func main() {
         let app = NSApplication.shared
-        let delegate = NeedleDelegate()
+        if Bundle.main.bundleIdentifier == Preferences.domain {
+            Preferences.migrate(.standard, from: Preferences.legacyDomain, to: Preferences.domain)
+        }
+        let delegate = AftertoneDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { app.run() }
@@ -24,7 +30,7 @@ enum NeedleReplica {
 }
 
 @MainActor
-final class NeedleDelegate: NSObject, NSApplicationDelegate {
+final class AftertoneDelegate: NSObject, NSApplicationDelegate {
     let media = MediaModel()
     let system = SystemFeatures()
     lazy var overlays = OverlayController(media: media, system: system)
@@ -73,6 +79,7 @@ final class NeedleDelegate: NSObject, NSApplicationDelegate {
             }
         media.setLyricsEnabled(UserDefaults.standard.bool(forKey: "lyricsEnabled"))
         media.setBrowserEnabled(UserDefaults.standard.bool(forKey: "browserEnabled"))
+        media.shortcuts.configure(enabled: UserDefaults.standard.bool(forKey: "playbackShortcuts"), media: media)
         media.start()
         overlays.openSettings = { [weak self] in self?.showSettings() }
         overlays.start()
@@ -89,6 +96,7 @@ final class NeedleDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        media.shortcuts.stop()
         media.stop()
         overlays.stop()
         system.stop()

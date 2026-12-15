@@ -2,7 +2,8 @@ import Foundation
 
 @main
 struct LyricsChecks {
-    static func main() async throws {
+    @MainActor static func main() async throws {
+        try checkInterface()
         var seek = SeekState()
         seek.begin(trackID: "first", position: 20)
         let old = seek.revision

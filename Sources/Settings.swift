@@ -126,7 +126,8 @@ struct SettingsView: View {
             toggle("Island", "The music, the weather and more around the notch", "capsule.fill", "islandEnabled", true)
             label("Style")
             options("Size", "islandSize", "Compact", ["Compact", "Big"])
-            options("Look", "islandLook", "Black", ["Black", "Glass"])
+            options("Look", "islandLook", "Black", ["Black", "Glass", "Album"])
+            slider("Extra width", "islandWidth", 0)
             options("Player Cover", "islandCover", "Big Cover", ["Big Cover", "Small Vinyl"])
             toggle("Collapse on Pointer Exit", "Close the expanded Island when the pointer leaves", "cursorarrow", "islandCollapseOnExit", true)
             label("Shape")
@@ -188,6 +189,16 @@ struct SettingsView: View {
                 Button("Import Timed Lyrics…") { media.importLyrics() }.buttonStyle(.bordered)
                     .disabled(media.track == nil)
             }
+            Label(media.track == nil ? "Play a song before importing lyrics" : "Drop a timed .lrc file here for the current song", systemImage: "square.and.arrow.down")
+                .font(.caption).frame(maxWidth: .infinity).padding(14)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.secondary, style: StrokeStyle(dash: [5])))
+                .contentShape(Rectangle())
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard let track = media.track, urls.count == 1, let url = urls.first,
+                          url.isFileURL, url.pathExtension.lowercased() == "lrc" else { return false }
+                    media.importLyrics(from: url, for: track)
+                    return true
+                }
             if let message = media.lyricsMessage { hint(message) }
             if media.canRetryLyrics {
                 Button("Retry Lyrics") { media.retryLyrics() }.buttonStyle(.bordered)
@@ -260,6 +271,7 @@ struct SettingsView: View {
         case .general:
             label("Look")
             options(nil, "windowLook", "Album", ["Album", "Black", "White", "Glass"])
+            GeneralControls(media: media, shortcuts: media.shortcuts)
             label("Startup")
             Toggle("Open at Login", isOn: Binding(get: { login }, set: { enable in
                 do {
@@ -355,7 +367,7 @@ struct SettingsView: View {
         })) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Lyrics on Lock Screen")
-                hint("Show synchronized lyrics while music plays.")
+                hint("Turning this on also enables online lookup. LRCLIB receives the track, artist, album and duration. Turn off fetching separately in Lyrics.")
             }
         }
         .toggleStyle(.switch)

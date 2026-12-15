@@ -16,7 +16,10 @@ run_version() {
     local source="$stage/$2/Aftertone.app"
     codesign --verify --strict --all-architectures "$source"
     local info="$source/Contents/Info.plist"
-    [[ $(plutil -extract CFBundleIdentifier raw "$info") == local.allmac.needle-replica ]]
+    case "$(plutil -extract CFBundleIdentifier raw "$info")" in
+        io.github.ishu7w.Aftertone|local.allmac.needle-replica) ;;
+        *) echo "Unexpected application identifier" >&2; exit 1 ;;
+    esac
     local version
     version=$(plutil -extract CFBundleShortVersionString raw "$info")
     plutil -replace CFBundleIdentifier -string "$domain" "$info"

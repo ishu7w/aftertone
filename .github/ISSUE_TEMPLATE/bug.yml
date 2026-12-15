@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem with Aftertone
+body:
+  - type: markdown
+    attributes:
+      value: Please remove personal media, account information, notes and private paths from reports and screenshots.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Aftertone version or commit, macOS version and Mac architecture.
+      placeholder: Aftertone 0.4.0, macOS 15.6, Apple silicon
+    validations:
+      required: true
+  - type: input
+    id: playback
+    attributes:
+      label: Player and audio output
+      placeholder: Spotify desktop, built-in speakers
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include any relevant feature switches and whether the issue repeats.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true

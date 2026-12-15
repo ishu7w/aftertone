@@ -4,7 +4,7 @@ import IOKit.pwr_mgt
 import os
 import SwiftUI
 
-final class NeedleOverlayPanel: NSPanel {
+final class OverlayPanel: NSPanel {
     var dismiss: (() -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -44,14 +44,14 @@ private final class IslandHostingView<Content: View>: NSHostingView<Content> {
 
 @MainActor
 final class OverlayController {
-    private static let lockLog = Logger(subsystem: "local.allmac.needle-replica", category: "LockLyrics")
+    private static let lockLog = Logger(subsystem: "io.github.ishu7w.Aftertone", category: "LockLyrics")
     private let media: MediaModel
     private let islandTimer = IslandTimer()
     private let system: SystemFeatures?
-    private var island: NeedleOverlayPanel?
-    private var desktop: NeedleOverlayPanel?
-    private var stage: NeedleOverlayPanel?
-    private var lockSurface: NeedleOverlayPanel?
+    private var island: OverlayPanel?
+    private var desktop: OverlayPanel?
+    private var stage: OverlayPanel?
+    private var lockSurface: OverlayPanel?
     private var lockSurfaceLyrics = false
     private var lockObservers: [NSObjectProtocol] = []
     private var screenLocked = false
@@ -188,7 +188,7 @@ final class OverlayController {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    private func renderLyrics(in panel: NeedleOverlayPanel, dismiss: @escaping () -> Void) {
+    private func renderLyrics(in panel: OverlayPanel, dismiss: @escaping () -> Void) {
         panel.dismiss = dismiss
         panel.contentView = NSHostingView(rootView:
             LyricsSurface(media: media, fullscreen: true, dismiss: dismiss)
@@ -230,7 +230,9 @@ final class OverlayController {
     }
 
     private var preferredScreen: NSScreen? {
-        NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main
+        if let id = UserDefaults.standard.string(forKey: "displayID"), !id.isEmpty,
+           let chosen = NSScreen.screens.first(where: { $0.aftertoneID == id }) { return chosen }
+        return NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main
     }
 
     private func sync() {
@@ -328,10 +330,11 @@ final class OverlayController {
         let notchGap = floating ? 0 : physicalGap
         let hasTrack = media.track != nil
         let baseWidth = max(notchGap + (hasTrack ? 84 : 52), hasTrack ? 184 : 126)
-        let compactWidth = big && hasTrack ? max(baseWidth, 242) : baseWidth
+        let extra = CGFloat(min(1, max(0, defaults.double(forKey: "islandWidth")))) * 80
+        let compactWidth = (big && hasTrack ? max(baseWidth, 242) : baseWidth) + extra
         system?.setRimIslandWidth(floating ? nil : compactWidth)
         let compactHeight = floating ? 30 : max(29, screen.safeAreaInsets.top)
-        let expandedWidth = max(big ? 395.0 : 340.0, notchGap + 138)
+        let expandedWidth = max(big ? 395.0 : 340.0, notchGap + 138) + extra
         let expandedHeight: CGFloat = big ? 200 : (placement.page == .player ? 164 : 202)
         let hover = placement.hovered && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let width = placement.expanded ? expandedWidth : compactWidth + (hover ? 10 : 0)
@@ -350,7 +353,6 @@ final class OverlayController {
             island.setFrame(frame, display: true)
             if !island.isVisible { island.orderFrontRegardless() }
         } else if islandTarget != frame && (islandMotion != nil || island.frame != frame) {
-            // Needle's named peek, open, and close spring initializers.
             islandSpring = placement.expanded ? IslandPlacement.openSpring
                 : (wasExpanded ? IslandPlacement.closeSpring : IslandPlacement.peekSpring)
             islandTarget = frame
@@ -512,8 +514,8 @@ final class OverlayController {
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
-    private func makePanel(level: NSWindow.Level, allSpaces: Bool = true) -> NeedleOverlayPanel {
-        let panel = NeedleOverlayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+    private func makePanel(level: NSWindow.Level, allSpaces: Bool = true) -> OverlayPanel {
+        let panel = OverlayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                        backing: .buffered, defer: false)
         panel.level = level
         panel.isOpaque = false
@@ -555,85 +557,5 @@ final class OverlayController {
             IOPMAssertionRelease(awakeAssertion)
             keepingAwake = false
         }
-    }
-}
-
-private struct PlaybackState: Equatable {
-    let hasTrack: Bool
-    let isPlaying: Bool
-}
-
-enum IslandPage: String, CaseIterable {
-    case player = "Now Playing"
-    case weather = "Weather"
-    case timer = "Timer"
-    case notes = "Notes"
-    case calendar = "Calendar"
-    case mirror = "Mirror"
-
-    var icon: String {
-        switch self {
-        case .player: "music.note"
-        case .weather: "cloud.sun.fill"
-        case .timer: "timer"
-        case .notes: "note.text"
-        case .calendar: "calendar"
-        case .mirror: "camera.fill"
-        }
-    }
-
-    var isEnabled: Bool {
-        switch self {
-        case .player: true
-        case .weather: UserDefaults.standard.bool(forKey: "islandWeather")
-        case .timer: UserDefaults.standard.bool(forKey: "islandTimer")
-        case .notes: UserDefaults.standard.bool(forKey: "islandNotes")
-        case .calendar: UserDefaults.standard.bool(forKey: "islandCalendar")
-        case .mirror: UserDefaults.standard.bool(forKey: "islandMirror")
-        }
-    }
-}
-
-@MainActor
-final class IslandPlacement: ObservableObject {
-    static let peekSpring = (response: 0.30, damping: 0.68)
-    static let openSpring = (response: 0.55, damping: 0.84)
-    static let closeSpring = (response: 0.42, damping: 0.90)
-
-    func setExpanded(_ value: Bool, reduceMotion: Bool) {
-        let spring = value ? Self.openSpring : Self.closeSpring
-        withAnimation(reduceMotion ? nil : .spring(response: spring.response, dampingFraction: spring.damping)) {
-            expanded = value
-        }
-    }
-
-    @Published var expanded = false
-    @Published var hovered = false
-    @Published var page: IslandPage = .player
-    @Published var compactHeight: CGFloat = 29
-    @Published var expandedWidth: CGFloat = 358
-    @Published var expandedHeight: CGFloat = 214
-    private var swipeDistance: CGFloat = 0
-    private var lastSwipe = Date.distantPast
-    private var lastScroll = Date.distantPast
-
-    func move(by direction: Int) {
-        let pages = IslandPage.allCases.filter(\.isEnabled)
-        guard let index = pages.firstIndex(of: page) else { page = .player; return }
-        let destination = min(max(0, index + direction), pages.count - 1)
-        withAnimation(.easeInOut(duration: 0.18)) { page = pages[destination] }
-    }
-
-    func scroll(_ event: NSEvent) -> Int? {
-        guard event.momentumPhase.isEmpty else { return nil }
-        let now = Date()
-        if now.timeIntervalSince(lastScroll) > 0.22 || event.phase == .began { swipeDistance = 0 }
-        lastScroll = now
-        swipeDistance += event.scrollingDeltaX
-        guard abs(swipeDistance) > 28, now.timeIntervalSince(lastSwipe) > 0.35 else { return nil }
-        let direction = swipeDistance < 0 ? 1 : -1
-        swipeDistance = 0
-        lastSwipe = now
-        return direction
     }
 }

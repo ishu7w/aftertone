@@ -42,7 +42,7 @@ artifact="$stage/output/$name.zip"
 ditto -c -k --keepParent "$app" "$artifact"
 ditto -x -k "$artifact" "$stage/extracted"
 verified="$stage/extracted/Aftertone.app"
-binary="$verified/Contents/MacOS/NeedleReplica"
+binary="$verified/Contents/MacOS/Aftertone"
 codesign --verify --strict --all-architectures "$verified"
 for arch in arm64 x86_64; do
     xcrun lipo "$binary" -verify_arch "$arch"

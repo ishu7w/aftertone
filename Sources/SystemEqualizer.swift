@@ -10,7 +10,7 @@ struct EqualizerSettings: Equatable, Sendable {
 actor MusicEqualizer {
     private typealias Descriptor = NSAppleEventDescriptor
     private let defaults = UserDefaults.standard
-    private let presetName = "Needle Replica"
+    private let presetName = "Aftertone"
     private let restorePresetKey = "needleEQRestorePreset"
     private let restoreEnabledKey = "needleEQRestoreEnabled"
     private let restorePendingKey = "needleEQRestorePending"
@@ -73,13 +73,15 @@ actor MusicEqualizer {
     private func restore(in address: Descriptor) throws {
         let current = property("pEQP")
         let currentName = try send("getd", address, property("pnam", in: current)).stringValue
-        if currentName == presetName {
-            if let original = defaults.string(forKey: restorePresetKey),
-               (try? send("getd", address, property("pnam", in: namedPreset(original)))) != nil {
-                try set(current, to: namedPreset(original), in: address)
+        if currentName == presetName || currentName == "Needle Replica" {
+            let original = defaults.string(forKey: restorePresetKey)
+            if let original {
+                // A failed lookup must leave the recovery record available for another attempt.
+                _ = try send("getd", address, property("pnam", in: namedPreset(original)))
             }
             let wasEnabled = defaults.bool(forKey: restoreEnabledKey)
             try set(property("pEQ "), to: Descriptor(boolean: wasEnabled), in: address)
+            if let original { try set(current, to: namedPreset(original), in: address) }
         }
         defaults.removeObject(forKey: restorePresetKey)
         defaults.removeObject(forKey: restoreEnabledKey)

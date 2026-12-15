@@ -9,10 +9,14 @@ Aftertone has no account or built-in analytics service. Features use macOS permi
 | Browser controls | Optional JavaScript via Apple Events reads the selected tab’s video timing, title, artist and a locally computed identifier in Safari or Chrome. Turning off the feature stops polling. The browser’s JavaScript permission is separate and remains set until you change it. |
 | Weather | Selecting weather uses Location Services and sends latitude and longitude rounded to one decimal place to Open-Meteo. |
 | Calendar and Mirror | The calendar view requests calendar access for upcoming events. Mirror uses a local camera preview. Neither feature uploads content. |
-| Sound and Beat Glow | Audio taps process playback in memory. Music EQ can create a preset named Needle Replica. The app attempts to restore the previous selection when disabled or on normal quit. |
+| Sound and Beat Glow | Audio taps process playback in memory. Music EQ can create a preset named Aftertone. The app attempts to restore the previous selection when disabled or on normal quit. |
 | Keys | Input Monitoring lets key presses trigger local sounds and animation outside Aftertone. Aftertone does not save or transmit typed characters. Monitoring pauses during detected screen lock. |
 | Desktop and lock | Artwork, song names and lyrics can be visible to others. Turn off these surfaces for privacy. |
 
 Network providers receive normal request details including your IP address. The app uses an ephemeral session without a persistent HTTP cache or cookie store. Provider retention is outside Aftertone’s control.
 
-Settings and Island notes are stored locally in the preferences domain `local.allmac.needle-replica`. Clear notes in the Island. Imported timed lyrics are stored under `~/Library/Application Support/Needle Replica/Lyrics/`. To remove imports, quit Aftertone and move the corresponding files to Trash. To uninstall, turn off Launch at Login and the equalizer, quit and remove the app. Preferences and imports can survive removal.
+Global playback shortcuts register three key combinations with macOS only when enabled. They do not require Input Monitoring. The preferred display identifier stays on the Mac.
+
+Settings exported as JSON include appearance, layout, display options for Island pages and Low Power Mode. They exclude notes, imported lyrics, the chosen monitor, keyboard shortcuts, playback connections and EQ recovery data.
+
+Settings and Island notes are stored locally in the preferences domain `io.github.ishu7w.Aftertone`. On first launch, version 0.4 copies recognized settings and notes from `local.allmac.needle-replica` without deleting the original domain. Clear notes in the Island. Imported timed lyrics are stored under `~/Library/Application Support/Aftertone/Lyrics/`. If a track has no new import, Aftertone also checks `~/Library/Application Support/Needle Replica/Lyrics/`. To remove imports, quit Aftertone and move the corresponding files to Trash. To uninstall, turn off Launch at Login and the equalizer, quit and remove the app. Preferences and imports can survive removal.

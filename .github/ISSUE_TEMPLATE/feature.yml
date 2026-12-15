@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a change to Aftertone
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: Describe a specific situation where the current app gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How should it work?
+      description: Include the player, display or controls involved, if relevant.
+    validations:
+      required: true
