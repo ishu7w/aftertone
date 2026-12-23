@@ -59,12 +59,16 @@ final class OverlayController {
     private var islandOutsideClickMonitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var mediaObserver: AnyCancellable?
+    private var songObserver: AnyCancellable?
+    private var expansionObserver: AnyCancellable?
+    private var announcer = SongAnnouncer()
+    private var announcementTask: Task<Void, Never>?
     private var placement = IslandPlacement()
     private var awakeAssertion: IOPMAssertionID = 0
     private var keepingAwake = false
     private var desktopRequested = false
     private var desktopShowsAutomaticLyrics = false
-    private var islandMotion: Timer?
+    private var islandMotion: DisplayTicker?
     private var islandAnimatedSize = CGSize.zero
     private var islandTarget: CGRect?
     private var islandVelocity = CGSize.zero
@@ -85,7 +89,7 @@ final class OverlayController {
         let defaults = UserDefaults.standard
         defaults.register(defaults: [
             "islandEnabled": true, "islandShape": "Classic",
-            "islandTimer": true, "islandNotes": true,
+            "islandTimer": true, "islandNotes": true, "islandSongName": true,
             "lyricsBackground": "Black", "lyricsScatter": 0.35,
             "desktopStyle": "Turntable", "lockRecord": true
         ])
@@ -132,10 +136,49 @@ final class OverlayController {
             }
         })
         mediaObserver = media.$track
-            .map { PlaybackState(hasTrack: $0 != nil, isPlaying: $0?.isPlaying ?? false) }
+            .map { PlaybackState(hasTrack: $0 != nil, isPlaying: $0?.isPlaying ?? false,
+                                 hasOptions: $0?.source.isBrowser == false) }
             .removeDuplicates()
             .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
+        songObserver = media.$track.sink { [weak self] track in Task { @MainActor in self?.announce(track) } }
+        expansionObserver = placement.$expanded.removeDuplicates().sink { [weak self] expanded in
+            self?.media.setOptionsVisible(expanded)
+            if expanded { self?.clearAnnouncement() }
+        }
         sync()
+    }
+
+    private func announce(_ track: MediaTrack?) {
+        if track == nil, placement.announcement != nil {
+            clearAnnouncement()
+            sync()
+        }
+        let defaults = UserDefaults.standard
+        guard let text = announcer.announce(track, enabled: defaults.bool(forKey: "islandSongName")),
+              let screen = preferredScreen, island != nil, !screenLocked, !placement.expanded else { return }
+        let timerShown = defaults.bool(forKey: "islandTimer") && (islandTimer.end != nil || islandTimer.finished)
+        guard !timerShown else { return }
+        announcementTask?.cancel()
+        setAnnouncement(text)
+        placeIsland(on: screen)
+        announcementTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.setAnnouncement(nil)
+            if let screen = self.preferredScreen { self.placeIsland(on: screen) }
+        }
+    }
+
+    private func setAnnouncement(_ text: String?) {
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            placement.announcement = text
+        }
+    }
+
+    private func clearAnnouncement() {
+        announcementTask?.cancel()
+        announcementTask = nil
+        if placement.announcement != nil { placement.announcement = nil }
     }
 
     func stop() {
@@ -154,6 +197,9 @@ final class OverlayController {
         screenLocked = false
         mediaObserver?.cancel()
         mediaObserver = nil
+        songObserver = nil
+        expansionObserver = nil
+        clearAnnouncement()
         if let islandEventMonitor { NSEvent.removeMonitor(islandEventMonitor) }
         islandEventMonitor = nil
         if let islandOutsideClickMonitor { NSEvent.removeMonitor(islandOutsideClickMonitor) }
@@ -250,6 +296,7 @@ final class OverlayController {
             islandOutsideClickMonitor = nil
             placement.expanded = false
             placement.hovered = false
+            clearAnnouncement()
         }
         syncDesktop()
         syncLockSurface()
@@ -331,14 +378,23 @@ final class OverlayController {
         let hasTrack = media.track != nil
         let baseWidth = max(notchGap + (hasTrack ? 84 : 52), hasTrack ? 184 : 126)
         let extra = CGFloat(min(1, max(0, defaults.double(forKey: "islandWidth")))) * 80
-        let compactWidth = (big && hasTrack ? max(baseWidth, 242) : baseWidth) + extra
-        system?.setRimIslandWidth(floating ? nil : compactWidth)
+        let restingWidth = (big && hasTrack ? max(baseWidth, 242) : baseWidth) + extra
+        system?.setRimIslandWidth(floating ? nil : restingWidth)
+        let below = notchGap > 0
+        if placement.announcementBelow != below { placement.announcementBelow = below }
+        // Leave room for the cover and bars beside an inline name, and for the curved corners below a notch.
+        let compactWidth = max(restingWidth, placement.announcement.map {
+            SongAnnouncer.width(of: $0, limit: below ? 300 : 260) + (below ? 48 : 110)
+        } ?? 0)
+        let announcementHeight: CGFloat = below && placement.announcement != nil ? 22 : 0
         let compactHeight = floating ? 30 : max(29, screen.safeAreaInsets.top)
-        let expandedWidth = max(big ? 395.0 : 340.0, notchGap + 138) + extra
-        let expandedHeight: CGFloat = big ? 200 : (placement.page == .player ? 164 : 202)
+        let open = IslandPlacement.openSize(page: placement.page, source: media.track?.source, big: big,
+                                            notch: notchGap, top: compactHeight)
+        let expandedWidth = open.width + extra
+        let expandedHeight = open.height
         let hover = placement.hovered && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let width = placement.expanded ? expandedWidth : compactWidth + (hover ? 10 : 0)
-        let height = placement.expanded ? expandedHeight : compactHeight + (hover ? 3 : 0)
+        let height = placement.expanded ? expandedHeight : compactHeight + announcementHeight + (hover ? 3 : 0)
         let offset = floating ? screen.safeAreaInsets.top + 6 : 0
         let frame = NSRect(x: screen.frame.midX - width / 2, y: screen.frame.maxY - height - offset,
                            width: width, height: height)
@@ -358,26 +414,23 @@ final class OverlayController {
             islandTarget = frame
             guard islandMotion == nil else { return }
             islandAnimatedSize = island.frame.size
-            islandTick = ProcessInfo.processInfo.systemUptime
-            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.animateIsland() }
+            islandTick = CACurrentMediaTime()
+            if let view = island.contentView {
+                islandMotion = DisplayTicker(view: view) { [weak self] time in self?.animateIsland(at: time) }
             }
-            RunLoop.main.add(timer, forMode: .common)
-            islandMotion = timer
         }
     }
 
     private func stopIslandMotion() {
-        islandMotion?.invalidate()
+        islandMotion?.stop()
         islandMotion = nil
         islandTarget = nil
         islandVelocity = .zero
     }
 
-    private func animateIsland() {
+    private func animateIsland(at now: Double) {
         guard let island, let target = islandTarget else { stopIslandMotion(); return }
-        let now = ProcessInfo.processInfo.systemUptime
-        let dt = min(0.05, now - islandTick)
+        let dt = min(0.05, max(0, now - islandTick))
         islandTick = now
         let frequency = 2 * Double.pi / islandSpring.response
         let drag = frequency * islandSpring.damping

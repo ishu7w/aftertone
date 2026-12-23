@@ -29,6 +29,15 @@ enum MediaSource: String, CaseIterable, Sendable {
         }
     }
 
+    // Posted by the player itself when the song or playback state changes.
+    var changeSignal: String? {
+        switch self {
+        case .spotify: return "com.spotify.client.PlaybackStateChanged"
+        case .music: return "com.apple.Music.playerInfo"
+        case .chrome, .safari: return nil
+        }
+    }
+
     var browserEvent: String { self == .chrome ? "ExJa" : "dojs" }
 }
 
@@ -41,6 +50,13 @@ struct MediaTrack: Equatable, Identifiable, Sendable {
     var position: Double
     let isPlaying: Bool
     let source: MediaSource
+
+    // Position moves constantly. Everything else changing means the interface should too.
+    func matches(_ other: MediaTrack?) -> Bool {
+        guard var other else { return false }
+        other.position = position
+        return self == other
+    }
 }
 
 struct LyricLine: Equatable, Identifiable, Sendable {
@@ -48,15 +64,6 @@ struct LyricLine: Equatable, Identifiable, Sendable {
     let text: String
     let id: Int
     var wordOffsets: [Double] = []
-
-    func wordTiming(at elapsed: Double, duration: Double) -> (position: Double, duration: Double)? {
-        guard !wordOffsets.isEmpty, wordOffsets.last! < duration else { return nil }
-        guard let index = wordOffsets.lastIndex(where: { $0 <= elapsed }) else { return (0, duration) }
-        let end = index + 1 < wordOffsets.count ? wordOffsets[index + 1] : duration
-        let length = end - wordOffsets[index]
-        let phase = min(0.999, max(0, (elapsed - wordOffsets[index]) / length))
-        return (Double(index) + phase, length)
-    }
 }
 
 struct SeekState {
@@ -86,15 +93,24 @@ struct SeekState {
 
 @MainActor
 final class MediaModel: ObservableObject {
+    static let idleMessage = "Play a song in Spotify or Music."
     static let missingLyricsMessage = "No lyrics for this song"
     static let untimedLyricsMessage = "This song's lyrics aren't timed"
-    static let failedLyricsMessage = "Lyrics couldn’t load. Try again when you’re online."
+    static let failedLyricsMessage = "Lyrics couldn’t load. Aftertone keeps trying."
     @Published private(set) var track: MediaTrack?
     @Published private(set) var artwork: NSImage?
-    @Published private(set) var lyrics: [LyricLine] = []
+    @Published private(set) var lyrics: [LyricLine] = [] {
+        didSet { if lyrics != oldValue { score = LyricScore(lyrics, duration: track?.duration ?? 0) } }
+    }
+    private(set) var score = LyricScore()
     @Published private(set) var connectionMessage: String?
+    @Published private(set) var access: PlayerAccess?
     @Published private(set) var lyricsMessage: String?
     @Published private(set) var browserMessage: String?
+    @Published private(set) var options: PlayerOptions?
+    // Changes only when playback jumps, so views do not redraw for every reading.
+    @Published private(set) var clockRevision = 0
+    @Published private(set) var songTiming = 0.0
 
     let shortcuts = PlaybackShortcuts()
     private let playback = PlaybackClient()
@@ -103,7 +119,16 @@ final class MediaModel: ObservableObject {
     private var lyricsTask: Task<Void, Never>?
     private var lyricsEnabled = false
     private var browserEnabled = false
+    private var optionsVisible = false
+    private var optionChanges = OptionChanges()
+    private var pendingVolume: Int?
+    private var volumeTask: Task<Void, Never>?
+    private var signalTask: Task<Void, Never>?
+    private lazy var signals = PlayerSignals(names: MediaSource.allCases.compactMap(\.changeSignal)) { [weak self] in
+        self?.playerChanged()
+    }
     private var sampleTime = ProcessInfo.processInfo.systemUptime
+    private var clock = PlaybackClock()
     private var refreshRevision = 0
     private var seek = SeekState()
     private let lyricStore = LyricStore()
@@ -117,8 +142,7 @@ final class MediaModel: ObservableObject {
 
     var position: Double {
         guard let track else { return 0 }
-        let elapsed = track.isPlaying ? ProcessInfo.processInfo.systemUptime - sampleTime : 0
-        let estimated = max(0, track.position + elapsed)
+        let estimated = max(0, clock.reading(at: ProcessInfo.processInfo.systemUptime))
         return track.duration > 0 ? min(track.duration, estimated) : estimated
     }
 
@@ -145,22 +169,52 @@ final class MediaModel: ObservableObject {
 
     func start() {
         guard pollingTask == nil else { return }
+        signals.start()
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let targets = self?.targets() else { return }
                 await self?.sample(targets: targets)
-                try? await Task.sleep(for: .milliseconds(targets.isEmpty ? 3000 : (UserDefaults.standard.bool(forKey: "lowPower") ? 2000 : 1200)))
+                guard let interval = self?.checkInterval(targets) else { return }
+                try? await Task.sleep(for: .milliseconds(interval))
             }
         }
     }
 
+    // Signals carry most changes. Checks catch seeks, browser videos and volume changed elsewhere.
+    private func checkInterval(_ targets: [PlaybackTarget]) -> Int {
+        if targets.isEmpty { return 3000 }
+        let lowPower = UserDefaults.standard.bool(forKey: "lowPower")
+        if optionsVisible || targets.contains(where: { $0.source.isBrowser }) { return lowPower ? 2000 : 1200 }
+        return lowPower ? 4000 : 2500
+    }
+
+    private func playerChanged() {
+        signalTask?.cancel()
+        signalTask = Task {
+            await sample()
+            // A player can signal just before its own details settle.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            await sample()
+        }
+    }
+
     func stop() {
+        signals.stop()
+        signalTask?.cancel()
+        volumeTask?.cancel()
         refreshRevision += 1
         seek.invalidate()
         pollingTask?.cancel()
         pollingTask = nil
         artworkTask?.cancel()
         lyricsTask?.cancel()
+    }
+
+    func adjustSongTiming(by seconds: Double?) {
+        guard let track else { return }
+        SongTiming.save(seconds.map { ((songTiming + $0) * 10).rounded() / 10 } ?? 0, for: track.id)
+        songTiming = SongTiming.read(track.id)
     }
 
     func importLyrics() {
@@ -204,7 +258,12 @@ final class MediaModel: ObservableObject {
     }
 
     func connect() {
-        Task { await sample(promptForPermission: true) }
+        // macOS asks only once. After a refusal, the switch in System Settings is the only way back.
+        let refused = access?.refused == true
+        Task {
+            await sample(promptForPermission: true)
+            if refused, access?.refused == true { NSWorkspace.shared.open(PlayerAccess.settings) }
+        }
     }
 
     func connectBrowsers() {
@@ -265,6 +324,45 @@ final class MediaModel: ObservableObject {
         seek(to: base + seconds)
     }
 
+    func setOptionsVisible(_ visible: Bool) {
+        guard optionsVisible != visible else { return }
+        optionsVisible = visible
+        if visible { refresh() }
+    }
+
+    func change(_ change: PlayerOptionChange) {
+        guard let updated = options?.applying(change), let target = optionTarget else { return }
+        options = updated
+        if case .volume = change {
+            pendingVolume = updated.volume
+            guard volumeTask == nil else { return }
+            optionChanges.begin()
+            volumeTask = Task {
+                // Dragging outpaces the player. Send only the newest value.
+                while let volume = pendingVolume, let target = optionTarget, !Task.isCancelled {
+                    pendingVolume = nil
+                    try? await playback.apply(.volume(volume), target: target)
+                }
+                pendingVolume = nil
+                volumeTask = nil
+                optionChanges.finish()
+                await sample()
+            }
+        } else {
+            optionChanges.begin()
+            Task {
+                try? await playback.apply(change, target: target)
+                optionChanges.finish()
+                await sample()
+            }
+        }
+    }
+
+    private var optionTarget: PlaybackTarget? {
+        guard let source = track?.source, !source.isBrowser else { return nil }
+        return targets().first { $0.source == source }
+    }
+
     private func command(_ eventID: String, position: Double? = nil) {
         guard let track else { return }
         let sources = targets().filter { $0.source == track.source }
@@ -278,10 +376,10 @@ final class MediaModel: ObservableObject {
                 guard position == nil || revision == seek.revision else { return }
                 let applied = try await playback.command(eventID, target: target, position: position, trackID: track.id)
                 guard position == nil || seek.finish(revision) else { return }
-                if applied, let position, var newTrack = self.track, newTrack.id == track.id {
-                    newTrack.position = position
+                if applied, let position, let current = self.track, current.id == track.id {
                     sampleTime = ProcessInfo.processInfo.systemUptime
-                    self.track = newTrack
+                    clock.set(position, at: sampleTime, playing: current.isPlaying)
+                    clockRevision &+= 1
                 }
                 await sample()
             } catch {
@@ -302,18 +400,33 @@ final class MediaModel: ObservableObject {
         if promptForPermission {
             await playback.requestPermission(for: currentTargets.filter { !$0.source.isBrowser })
         }
-        let result = await playback.sample(currentTargets)
+        let optionRevision = optionChanges.revision
+        let readOptions = optionsVisible
+        let result = await playback.sample(currentTargets, options: readOptions)
         guard revision == refreshRevision else { return }
         // A sample taken before an acknowledged seek must not undo its new clock.
         if let snapshot = result.snapshot,
            snapshot.track.id == track?.id, snapshot.sampleTime < sampleTime { return }
-        if connectionMessage != result.message { connectionMessage = result.message }
+        if access != result.access { access = result.access }
+        let message = result.snapshot == nil ? result.access?.message ?? Self.idleMessage : nil
+        if connectionMessage != message { connectionMessage = message }
         let nextBrowserMessage = browserEnabled ? result.browserMessage : nil
         if browserMessage != nextBrowserMessage { browserMessage = nextBrowserMessage }
         let newTrack = result.snapshot?.track
         let changed = newTrack?.id != track?.id
         sampleTime = result.snapshot?.sampleTime ?? ProcessInfo.processInfo.systemUptime
-        if newTrack != track { track = newTrack }
+        if let newTrack {
+            if changed {
+                clock.set(newTrack.position, at: sampleTime, playing: newTrack.isPlaying)
+                songTiming = SongTiming.read(newTrack.id)
+                clockRevision &+= 1
+            } else if clock.observe(newTrack.position, at: sampleTime, playing: newTrack.isPlaying) {
+                clockRevision &+= 1
+            }
+        }
+        if newTrack?.source != track?.source { options = nil }
+        if let newTrack { if !newTrack.matches(track) { track = newTrack } } else if track != nil { track = nil }
+        if readOptions, optionChanges.accepts(optionRevision), options != result.options { options = result.options }
         if changed {
             seek.invalidate()
             updateArtwork(for: result.snapshot)
@@ -345,14 +458,29 @@ final class MediaModel: ObservableObject {
             saveArtwork(decoded, for: id)
             return
         }
-        artwork = nil
-        guard let url = snapshot.artworkURL, SpotifyArtworkRedirectPolicy.allows(url) else { return }
+        guard let url = snapshot.artworkURL, SpotifyArtworkRedirectPolicy.allows(url) else {
+            artwork = nil
+            return
+        }
         artworkTask = Task { [weak self] in
-            guard let (data, response) = try? await MediaNetwork.session.data(from: url, delegate: SpotifyArtworkRedirectPolicy.shared),
-                  let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-                  !Task.isCancelled, self?.track?.id == id,
-                  let decoded = NSImage(data: data) else { return }
-            self?.saveArtwork(decoded, for: id)
+            // Keep the last cover briefly so a quick download crosses over without a blank flash.
+            let blank = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                if !Task.isCancelled, self?.track?.id == id { self?.artwork = nil }
+            }
+            defer { blank.cancel() }
+            for attempt in 0..<2 {
+                if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+                guard !Task.isCancelled else { return }
+                if let (data, response) = try? await MediaNetwork.session.data(from: url, delegate: SpotifyArtworkRedirectPolicy.shared),
+                   let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+                   let decoded = NSImage(data: data) {
+                    guard !Task.isCancelled, self?.track?.id == id else { return }
+                    self?.saveArtwork(decoded, for: id)
+                    return
+                }
+            }
+            if !Task.isCancelled, self?.track?.id == id { self?.artwork = nil }
         }
     }
 
@@ -383,15 +511,22 @@ final class MediaModel: ObservableObject {
         }
         lyricsMessage = "Looking for lyrics…"
         lyricsTask = Task { [weak self] in
-            do {
-                let result = try await LyricsClient.fetch(track)
-                guard !Task.isCancelled, let self, self.track?.id == track.id else { return }
-                lyricCache.store(result, for: track.id, now: ProcessInfo.processInfo.systemUptime)
-                lyrics = result.lines
-                lyricsMessage = lyrics.isEmpty ? (result.hasLyrics ? Self.untimedLyricsMessage : Self.missingLyricsMessage) : nil
-            } catch {
-                guard !Task.isCancelled, self?.track?.id == track.id else { return }
-                self?.lyricsMessage = Self.failedLyricsMessage
+            // Wi-Fi often drops for a moment, so try again a few times during the same song.
+            for pause in [5.0, 15, 45, 120, nil] {
+                do {
+                    let result = try await LyricsClient.fetch(track)
+                    guard !Task.isCancelled, let self, self.track?.id == track.id else { return }
+                    lyricCache.store(result, for: track.id, now: ProcessInfo.processInfo.systemUptime)
+                    lyrics = result.lines
+                    lyricsMessage = lyrics.isEmpty ? (result.hasLyrics ? Self.untimedLyricsMessage : Self.missingLyricsMessage) : nil
+                    return
+                } catch {
+                    guard !Task.isCancelled, self?.track?.id == track.id else { return }
+                    self?.lyricsMessage = Self.failedLyricsMessage
+                }
+                guard let pause else { return }
+                try? await Task.sleep(for: .seconds(pause))
+                guard !Task.isCancelled else { return }
             }
         }
     }

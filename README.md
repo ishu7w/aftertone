@@ -1,6 +1,6 @@
 <h1 align="center">Aftertone</h1>
 <p align="center">
-  <img src=".github/assets/social.png" width="100%" alt="Aftertone’s expanded Island with album artwork, a playback timeline and audio output control">
+  <img src=".github/assets/social.png" width="100%" alt="Aftertone’s expanded Island with album artwork, a playback timeline, shuffle, repeat and volume">
 </p>
 <p align="center">
   <a href="https://github.com/ishu7w/aftertone/actions/workflows/macos.yml"><img alt="macOS build and tests" src="https://github.com/ishu7w/aftertone/actions/workflows/macos.yml/badge.svg?branch=main"></a>
@@ -20,7 +20,7 @@ Aftertone is a native SwiftUI and AppKit menu bar player for **Spotify and Apple
 <table>
   <tr>
     <td width="50%"><picture><source media="(prefers-reduced-motion: reduce)" srcset=".github/assets/island.png"><img src=".github/assets/island.gif" alt="The compact Island expanding into playback controls"></picture></td>
-    <td width="50%"><img src=".github/assets/lyrics.png" alt="Synchronized lyrics with the current line highlighted"></td>
+    <td width="50%"><img src=".github/assets/lyrics.png" alt="Synchronized lyrics lighting up word by word over a liquid glass album cover"></td>
   </tr>
   <tr>
     <td><img src=".github/assets/player.png" alt="Now Playing with album colors and playback shortcuts"></td>
@@ -34,10 +34,10 @@ Aftertone is a native SwiftUI and AppKit menu bar player for **Spotify and Apple
 
 | Feature | What you can do |
 | --- | --- |
-| **Island** | Expand the player at the top of the screen to seek, change tracks or switch audio output. Choose a classic or floating layout. |
-| **Lyrics** | Follow synchronized lyrics in five styles, import a timed `.lrc` file or adjust timing by up to two seconds. |
+| **Island** | See each new song's name, then expand the player at the top of the screen to seek, change tracks, set volume, shuffle or repeat and switch audio output. Choose a classic or floating layout. |
+| **Lyrics** | Follow synchronized lyrics in five styles, import a timed `.lrc` file or adjust timing for every song or just one. |
 | **Desktop** | Display album art as a spinning record, a sleeve or a wash of color behind your windows. |
-| **Beat Glow** | Choose where the light appears, sample colors from the album cover and switch between steady and beat-reactive lighting. |
+| **Beat Glow** | Choose where the light appears, light kicks and snares in the two strongest colors from the album cover, or keep the light steady. |
 | **Sound** | Adjust five EQ bands or choose a preset. Apple Music uses its own equalizer. Spotify processing is experimental and opt-in. |
 | **Utilities** | Start a timer, jot down a note or open the calendar, weather and camera mirror from the Island. |
 
@@ -54,9 +54,13 @@ open .build/Aftertone.app
 
 The script builds for your Mac and signs the app locally. There are no third-party packages to install. This project is distributed as source. Locally packaged ZIPs do not carry an Apple notarization ticket.
 
+### Upgrading from 0.4
+
+Quit the old app before launching 0.5. Settings, notes and imported lyrics stay in place. The main window opens once after the upgrade, then stays closed until you open it from the menu bar.
+
 ### Upgrading from 0.3
 
-Quit the old app before launching 0.4. Aftertone copies preferences on first launch and still reads older lyric files. Because the app identifier changed, macOS may ask for permissions again. If you used Open at Login, remove the old login item and enable the new one.
+Quit the old app before launching the new one. Aftertone copies preferences on first launch and still reads older lyric files. Because the app identifier changed, macOS may ask for permissions again. If you used Open at Login, remove the old login item and enable the new one.
 
 ## First play
 
@@ -71,7 +75,9 @@ If the player is empty, check **System Settings → Privacy & Security → Autom
 
 - **Island** — Choose Album for a tint from the current cover. Adjust Extra width or choose a floating layout.
 - **General → Player display** — Select the screen for the Island, desktop scene and new previews. Automatic selection takes over while that display is disconnected.
-- **General → Low Power Mode** — Slow down playback polling, lighting, lyrics and Island animations.
+- **Lyrics → Background** — Choose Cover to see the album cover through moving liquid glass, or pick Black, White or Aura.
+- **Lyrics → This song only** — Move lyrics earlier or later for the current song. The same control appears in the full-screen view.
+- **General → Low Power Mode** — Slow down playback checks, lyric animations and the playback bars.
 - **General → Export Settings** — Save styles and layout as JSON. Importing applies the file’s settings immediately. Personal notes, playback permissions and shortcuts stay on the current Mac.
 
 Enable **Global playback shortcuts** in General to use these controls while another app has focus.
@@ -95,12 +101,14 @@ See [Contributing](CONTRIBUTING.md) for the local workflow and pull request chec
 
 | Command | Result |
 | --- | --- |
-| `bash scripts/check-media.sh` | Test media, audio, settings migration, Island layout and timer navigation. |
+| `bash scripts/check-media.sh` | Test media, lyric timing, song name matching, beat detection, the flash limit, album colors, settings migration and Island layout. |
 | `./scripts/build.sh --debug` | Build an unoptimized app for debugging. |
 | `./scripts/build.sh --universal` | Build for Apple silicon and Intel in `.build/universal/`. |
 | `bash scripts/package.sh --local` | Run tests, verify both architectures and package a local ZIP with a checksum and separate debug symbols. |
 
 GitHub Actions runs the local packaging checks on pushes and pull requests. The universal build includes Intel code. Runtime testing so far has been on Apple silicon.
+
+The website is in `site/`. Open `site/index.html` in a browser; there is nothing to build or install. Its download button expects a packaged app at `site/download/Aftertone-0.5.0.zip`, which is not kept in the repository.
 
 For bug reports, include your macOS version, Mac architecture, active player and steps to reproduce. Omit personal media, notes and account information.
 

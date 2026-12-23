@@ -35,21 +35,19 @@ struct OverlayControls: View {
     @ObservedObject var media: MediaModel
     let size: CGFloat
     var body: some View {
-        HStack(spacing: size * 2.1) {
+        HStack(spacing: size * 1.7) {
             control("backward.fill", "Back", action: media.previous)
             let playing = media.track?.isPlaying == true
             control(playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Play", action: media.togglePlayback)
             control("forward.fill", "Forward", action: media.next)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandPress(size: size * 1.9, icon: size))
         .disabled(media.track == nil)
     }
 
     private func control(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: size, weight: .semibold))
-                .frame(width: size * 1.5, height: size * 1.6)
-                .contentShape(Rectangle())
+            Image(systemName: icon).contentTransition(.symbolEffect(.replace))
         }
         .accessibilityLabel(label)
         .help(label)
@@ -58,7 +56,6 @@ struct OverlayControls: View {
 
 struct OverlayProgress: View {
     @ObservedObject var media: MediaModel
-    var compact = false
     var interactive = true
     @StoredViewState private var scrub: Double?
 
@@ -66,19 +63,17 @@ struct OverlayProgress: View {
         let duration = media.track?.duration ?? 0
         let canSeek = interactive && duration > 0
         let trackID = media.track?.id
-        TimelineView(.animation(minimumInterval: 0.25, paused: media.track?.isPlaying != true)) { _ in
+        TimelineView(.animation(minimumInterval: 0.5, paused: media.track?.isPlaying != true)) { _ in
             let position = max(0, scrub ?? media.position)
             let fraction = duration > 0 ? min(1, position / duration) : 0
-            let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 3))
-            layout {
-                if compact { timeLabel(overlayTime(position)) }
+            VStack(spacing: 3) {
                 GeometryReader { geometry in
                     let width = geometry.size.width
                     let bar = Capsule().fill(.white.opacity(0.16))
                         .overlay(alignment: .leading) {
                             Capsule().fill(.white.opacity(0.62)).frame(width: width * fraction)
                         }
-                        .frame(height: compact ? 3 : 4)
+                        .frame(height: 4)
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                     if canSeek {
@@ -100,14 +95,10 @@ struct OverlayProgress: View {
                     }
                 }
                 .frame(height: 10)
-                if compact {
-                    timeLabel(duration > 0 ? overlayTime(duration) : "–:–")
-                } else {
-                    HStack {
-                        timeLabel(overlayTime(position))
-                        Spacer()
-                        timeLabel(duration > 0 ? "−" + overlayTime(duration - position) : "–:–")
-                    }
+                HStack {
+                    timeLabel(overlayTime(position))
+                    Spacer()
+                    timeLabel(duration > 0 ? "−" + overlayTime(duration - position) : "–:–")
                 }
             }
             .accessibilityElement(children: .ignore)
@@ -123,7 +114,7 @@ struct OverlayProgress: View {
     }
 
     private func timeLabel(_ value: String) -> some View {
-        Text(value).font(.system(size: compact ? 8 : 10, weight: .semibold))
+        Text(value).font(.system(size: 10, weight: .semibold))
             .monospacedDigit().foregroundStyle(.white.opacity(0.66))
     }
 
@@ -135,6 +126,8 @@ struct OverlayProgress: View {
 struct OverlayRecord: View {
     let artwork: NSImage?
     let size: CGFloat
+    // The share of the record that shows the cover.
+    var label: CGFloat = 0.31
     var body: some View {
         ZStack {
             Circle().fill(
@@ -147,13 +140,17 @@ struct OverlayRecord: View {
                     context.stroke(Path(ellipseIn: ring), with: .color(.white.opacity(step.isMultiple(of: 3) ? 0.13 : 0.055)), lineWidth: 0.65)
                 }
             }
-            OverlayArtwork(artwork: artwork, size: size * 0.31).clipShape(Circle())
-            Circle().fill(.black).frame(width: 4, height: 4)
+            OverlayArtwork(artwork: artwork, size: size * label).clipShape(Circle())
+            Circle().fill(.black).frame(width: max(2, min(4, size * 0.08)), height: max(2, min(4, size * 0.08)))
         }
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(0.5), radius: 13, y: 7)
         .accessibilityHidden(true)
     }
+}
+
+// The light stays still while the record turns above it.
+struct RecordShadow: View {
+    var body: some View { Circle().fill(.black).padding(2).shadow(color: .black.opacity(0.5), radius: 13, y: 7) }
 }
 
 struct LockPreview: View {
@@ -265,7 +262,7 @@ struct LockSessionCard: View {
                         OverlayProgress(media: media, interactive: false)
                     }
                     if lyrics {
-                        Text(media.lyricsMessage ?? (media.track == nil ? "Play a track to see lyrics." : "No synchronized lyrics available."))
+                        Text(media.lyricsMessage ?? (media.track == nil ? (media.access?.message ?? "Play a track to see lyrics.") : "No synchronized lyrics available."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -292,9 +289,7 @@ private struct LockRecord: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: media.track?.isPlaying != true || reduceMotion)) { _ in
-            OverlayRecord(artwork: media.artwork, size: size)
-                .rotationEffect(.degrees(reduceMotion ? 0 : media.position * 20))
-        }
+        SpinningRecord(artwork: media.artwork, size: size, turning: media.track?.isPlaying == true && !reduceMotion)
+            .background { RecordShadow() }
     }
 }

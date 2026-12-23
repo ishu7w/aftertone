@@ -3,35 +3,9 @@ import CoreImage
 import SwiftUI
 
 private let albumAccentContext = CIContext(options: [.cacheIntermediates: false])
-private let albumColors = NSMapTable<NSImage, NSColor>(
-    keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory
-)
-
-@MainActor
-func averageAlbumColor(_ image: NSImage?) -> NSColor? {
-    guard let image else { return nil }
-    if let color = albumColors.object(forKey: image) { return color }
-    guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-    let input = CIImage(cgImage: bitmap)
-    guard let average = CIFilter(name: "CIAreaAverage", parameters: [
-            kCIInputImageKey: input, kCIInputExtentKey: CIVector(cgRect: input.extent)
-          ])?.outputImage else { return nil }
-    var rgba = [UInt8](repeating: 0, count: 4)
-    let space = CGColorSpace(name: CGColorSpace.sRGB)!
-    albumAccentContext.render(
-        average, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-        format: .RGBA8, colorSpace: space
-    )
-    let color = NSColor(srgbRed: Double(rgba[0]) / 255, green: Double(rgba[1]) / 255,
-                        blue: Double(rgba[2]) / 255, alpha: 1)
-    albumColors.setObject(color, forKey: image)
-    return color
-}
-
 @MainActor
 func albumAccent(_ image: NSImage?) -> Color? {
-    guard let color = averageAlbumColor(image) else { return nil }
-    return Color(hue: color.hueComponent, saturation: max(0.38, color.saturationComponent), brightness: 0.93)
+    albumPalette(image).map { Color(nsColor: $0.primary.asLight(brightness: 0.93)) }
 }
 
 struct DesktopSurface: View {
@@ -44,7 +18,7 @@ struct DesktopSurface: View {
     var body: some View {
         GeometryReader { geometry in
             if automaticLyrics || style == "Lyrics" {
-                LyricsSurface(media: media, fullscreen: false)
+                LyricsSurface(media: media, fullscreen: false, restsWhenCovered: true)
             } else if let track = media.track {
                 let size = min(geometry.size.width, geometry.size.height) * 0.48
                 ZStack {
@@ -76,13 +50,11 @@ struct DesktopSurface: View {
                     } else {
                         VStack(spacing: 24) {
                             if style == "Turntable" {
-                                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !track.isPlaying || reduceMotion)) { _ in
-                                    OverlayRecord(artwork: media.artwork, size: size)
-                                        .rotationEffect(.degrees(reduceMotion ? 0 : media.position * 20))
-                                }
+                                SpinningRecord(artwork: media.artwork, size: size, turning: track.isPlaying && !reduceMotion)
+                                    .background { RecordShadow() }
                             } else if style == "Sleeve" {
                                 ZStack(alignment: .leading) {
-                                    OverlayRecord(artwork: media.artwork, size: size * 0.92).offset(x: size * 0.38)
+                                    OverlayRecord(artwork: media.artwork, size: size * 0.92).background { RecordShadow() }.offset(x: size * 0.38)
                                     OverlayArtwork(artwork: media.artwork, size: size)
                                 }
                                 .offset(x: -size * 0.16)
@@ -106,31 +78,14 @@ struct ArtworkFlowBackdrop: View {
     let size: CGSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StoredViewState private var texture: CGImage?
-    @StoredViewState private var stillTime = Date.now
-
-    private var animating: Bool { playing && !reduceMotion && texture != nil }
 
     var body: some View {
         let side = max(size.width, size.height)
         ZStack {
             Color(white: 0.08)
             if let texture {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animating)) { timeline in
-                    let time = (animating ? timeline.date : stillTime).timeIntervalSinceReferenceDate
-                    let phase = time * 2 * Double.pi
-                    ZStack {
-                        layer(texture, side * 1.5, (time * 3).truncatingRemainder(dividingBy: 360),
-                              0.5 + 0.06 * sin(phase / 71), 0.5 + 0.05 * cos(phase / 53))
-                        layer(texture, side * 1.15, 90 - time * 5,
-                              0.5 + 0.28 * sin(phase / 41 + 1), 0.5 + 0.24 * cos(phase / 59 + 1.7))
-                        layer(texture, side * 0.95, 200 + time * 7,
-                              0.5 + 0.30 * sin(phase / 37 + 2.6), 0.5 + 0.26 * cos(phase / 31 + 4.42))
-                        layer(texture, side * 0.75, 40 - time * 9,
-                              0.5 + 0.26 * sin(phase / 29 + 4.1), 0.5 + 0.30 * cos(phase / 43 + 6.97))
-                    }
-                }
-                .id(ObjectIdentifier(texture))
-                .transition(.opacity)
+                FlowLayers(texture: texture, moving: playing && !reduceMotion)
+                    .transition(.opacity)
             }
             Color.black.opacity(0.24)
             RadialGradient(colors: [.clear, .black.opacity(0.4)], center: .center,
@@ -138,9 +93,6 @@ struct ArtworkFlowBackdrop: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .onChange(of: animating) { _, active in
-            if !active { stillTime = .now }
-        }
         .onChange(of: artwork, initial: true) { _, image in
             // Keep the existing texture while the next track's cover is loading.
             guard let image, let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
@@ -164,15 +116,5 @@ struct ArtworkFlowBackdrop: View {
                 texture = next
             }
         }
-    }
-
-    private func layer(_ image: CGImage, _ side: CGFloat, _ angle: Double, _ x: CGFloat, _ y: CGFloat) -> some View {
-        Image(decorative: image, scale: 1)
-            .resizable()
-            .scaledToFill()
-            .frame(width: side, height: side)
-            .clipped()
-            .rotationEffect(.degrees(angle.truncatingRemainder(dividingBy: 360)))
-            .position(x: size.width * x, y: size.height * y)
     }
 }

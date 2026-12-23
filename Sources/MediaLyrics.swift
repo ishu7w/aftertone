@@ -74,7 +74,8 @@ enum LyricsClient {
         }
 
         let title = withoutFeaturedArtist(track.title)
-        let normalizedTitle = normalized(title)
+        let song = songName(track.title)
+        let key = matchKey(song)
         let artist = normalized(track.artist)
         let credits = artistTokens(artist)
         let primaryArtist = track.artist.components(separatedBy: CharacterSet(charactersIn: ",;"))
@@ -83,11 +84,15 @@ enum LyricsClient {
             URLQueryItem(name: "track_name", value: title),
             URLQueryItem(name: "artist_name", value: primaryArtist.isEmpty ? track.artist : primaryArtist)
         ]
-        for search in fallback == query ? [query] : [query, fallback] {
+        // A remaster or radio edit is usually listed under the plain song name.
+        let plain = [URLQueryItem(name: "track_name", value: song), fallback[1]]
+        var searches = [query]
+        for search in [fallback, plain] where !searches.contains(search) { searches.append(search) }
+        for search in searches {
             guard let data = try await request("search", query: search, session: session) else { continue }
             let candidates = try JSONDecoder().decode([Record].self, from: data)
             let matches = candidates.filter { candidate in
-                guard normalized(withoutFeaturedArtist(candidate.trackName ?? "")) == normalizedTitle else { return false }
+                guard matchKey(songName(candidate.trackName ?? "")) == key else { return false }
                 let candidateArtist = normalized(candidate.artistName ?? "")
                 guard candidateArtist == artist || !artistTokens(candidateArtist).isDisjoint(with: credits) else { return false }
                 return track.duration == 0 || abs((candidate.duration ?? 0) - track.duration) <= 4
@@ -109,6 +114,28 @@ enum LyricsClient {
     private static func withoutFeaturedArtist(_ title: String) -> String {
         featuredArtist.stringByReplacingMatches(in: title, range: NSRange(title.startIndex..., in: title), withTemplate: "")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    // Only versions that keep the same recording. Live and remixed songs have different timing.
+    private static let version = try! NSRegularExpression(pattern: #"(?i)\s*(?:\s[-–—]\s+|[(\[]\s*)(?:(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+(?:version|\d{4}))*|(?:radio|single|album|original|explicit|clean|main)\s+(?:edit|version|mix)|(?:super\s+)?deluxe(?:\s+(?:edition|version))?|bonus\s+track|explicit|mono|stereo|(?:mono|stereo)\s+(?:mix|version)|from\s+[^)\]]+)\s*[)\]]?\s*$"#)
+
+    static func songName(_ title: String) -> String {
+        var name = withoutFeaturedArtist(title)
+        // A title can carry two, such as "Song (Remastered) - Radio Edit".
+        for _ in 0..<2 {
+            let shorter = version.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: "")
+                .trimmingCharacters(in: .whitespaces)
+            guard !shorter.isEmpty, shorter != name else { break }
+            name = shorter
+        }
+        return name
+    }
+
+    // Services disagree about punctuation: "Don't Stop", "Don’t Stop!" and "Dont Stop" are one song.
+    static func matchKey(_ title: String) -> String {
+        let plain = normalized(title)
+        let letters = String(plain.replacingOccurrences(of: "&", with: "and").unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+        return letters.isEmpty ? plain : letters
     }
 
     private static func usableLines(_ record: Record) -> [LyricLine] {
@@ -142,7 +169,7 @@ enum LyricsClient {
 
     private static func artistTokens(_ name: String) -> Set<String> {
         Set(name.components(separatedBy: CharacterSet(charactersIn: ",;&"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+            .map(matchKey).filter { !$0.isEmpty })
     }
 
     private static let wordTags = try! NSRegularExpression(pattern: #"<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>"#)

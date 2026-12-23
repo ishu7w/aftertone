@@ -35,11 +35,12 @@ actor PlaybackClient {
         }
     }
 
-    func sample(_ targets: [PlaybackTarget]) -> (snapshot: PlaybackSnapshot?, message: String?, browserMessage: String) {
+    func sample(_ targets: [PlaybackTarget], options: Bool = false)
+        -> (snapshot: PlaybackSnapshot?, access: PlayerAccess?, browserMessage: String, options: PlayerOptions?) {
         snapshots = snapshots.filter { targets.contains($0.key) }
         let ordered = targets.sorted { $0.source == previousSource && $1.source != previousSource }
         var found: [PlaybackSnapshot] = []
-        var unauthorized = false
+        var blocked: [(source: MediaSource, status: OSStatus)] = []
         var browserMessage = "Open Safari or Chrome to connect browser videos."
         var browserAvailable = false
 
@@ -50,7 +51,7 @@ actor PlaybackClient {
                 if target.source.isBrowser {
                     if !browserAvailable { browserMessage = "Connect \(target.source.rawValue) to allow browser video controls." }
                 } else {
-                    unauthorized = unauthorized || permission == Int32(errAEEventWouldRequireUserConsent) || permission == Int32(errAEEventNotPermitted)
+                    if let permission { blocked.append((target.source, permission)) }
                 }
                 continue
             }
@@ -71,8 +72,46 @@ actor PlaybackClient {
         }
         let selected = found.first(where: { $0.track.isPlaying }) ?? found.first
         previousSource = selected?.track.source
-        let message = unauthorized ? "Connect Spotify or Music to allow playback controls." : "Play a track in Spotify or Music."
-        return (selected, selected == nil ? message : nil, browserMessage)
+        let target = options ? targets.first { $0.source == selected?.track.source && !$0.source.isBrowser } : nil
+        return (selected, selected == nil ? PlayerAccess.problem(blocked) : nil, browserMessage, target.flatMap { try? readOptions($0) })
+    }
+
+    private func readOptions(_ target: PlaybackTarget) throws -> PlayerOptions {
+        let address = Descriptor(processIdentifier: target.pid)
+        let volume = Int(try get(property("pVol"), from: address).int32Value)
+        let repeats: RepeatMode
+        if target.source == .spotify {
+            repeats = try get(property("pRep"), from: address).booleanValue ? .all : .off
+        } else {
+            switch try get(property("pRpt"), from: address).enumCodeValue {
+            case code("kRp1"): repeats = .one
+            case code("kAll"): repeats = .all
+            default: repeats = .off
+            }
+        }
+        let shuffle = try get(property(target.source == .spotify ? "pShu" : "pShE"), from: address).booleanValue
+        return PlayerOptions(volume: min(100, max(0, volume)), shuffle: shuffle, repeats: repeats)
+    }
+
+    func apply(_ change: PlayerOptionChange, target: PlaybackTarget) throws {
+        guard !target.source.isBrowser else { return }
+        let spotify = target.source == .spotify
+        let name: String
+        let value: Descriptor
+        switch change {
+        case .volume(let volume):
+            name = "pVol"
+            value = Descriptor(int32: Int32(volume))
+        case .shuffle(let on):
+            name = spotify ? "pShu" : "pShE"
+            value = Descriptor(boolean: on)
+        case .repeats(let mode):
+            name = spotify ? "pRep" : "pRpt"
+            value = spotify ? Descriptor(boolean: mode != .off)
+                : Descriptor(enumCode: code(mode == .off ? "kRpO" : (mode == .one ? "kRp1" : "kAll")))
+        }
+        _ = try send(Descriptor(processIdentifier: target.pid), suite: "core", event: "setd",
+                     object: property(name), data: value)
     }
 
     func command(_ eventID: String, target: PlaybackTarget, position: Double?, trackID: String) throws -> Bool {
@@ -94,6 +133,7 @@ actor PlaybackClient {
     }
 
     private func readBrowser(_ target: PlaybackTarget, _ address: Descriptor) throws -> PlaybackSnapshot? {
+        let asked = ProcessInfo.processInfo.systemUptime
         guard let json = try runBrowserScript(BrowserMedia.snapshot, source: target.source, address: address).stringValue,
               let value = BrowserMedia.decode(json),
               value.playing || snapshots[target]?.track.id == target.source.rawValue + ":" + value.id else {
@@ -104,7 +144,7 @@ actor PlaybackClient {
                                artist: value.artist, album: "", duration: value.duration,
                                position: value.position, isPlaying: value.playing, source: target.source)
         let snapshot = PlaybackSnapshot(track: track, artworkURL: nil, artworkData: nil,
-                                        sampleTime: ProcessInfo.processInfo.systemUptime)
+                                        sampleTime: (asked + ProcessInfo.processInfo.systemUptime) / 2)
         snapshots[target] = snapshot
         return snapshot
     }
@@ -145,9 +185,11 @@ actor PlaybackClient {
         let playing = state == code("kPSP")
         let current = property("pTrk")
         guard let (id, trackTitle) = try currentTrackIdentity(target, address) else { return nil }
+        let asked = ProcessInfo.processInfo.systemUptime
         let playbackPosition = try get(property("pPos"), from: address).doubleValue
         let position = playbackPosition.isFinite ? max(0, playbackPosition) : 0
-        let sampleTime = ProcessInfo.processInfo.systemUptime
+        // The player read its position partway through the round trip, not when the reply arrived.
+        let sampleTime = (asked + ProcessInfo.processInfo.systemUptime) / 2
         if var cached = snapshots[target], cached.track.id == id {
             let old = cached.track
             cached.track = MediaTrack(id: id, title: old.title, artist: old.artist, album: old.album,

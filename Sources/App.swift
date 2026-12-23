@@ -44,7 +44,7 @@ final class AftertoneDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: [
             "islandEnabled": true, "islandSize": "Compact", "islandLook": "Black",
             "islandShape": "Classic", "islandCover": "Big Cover", "islandTimer": true,
-            "islandNotes": true, "desktopStyle": "Turntable", "lyricsStyle": "Lines",
+            "islandNotes": true, "islandSongName": true, "desktopStyle": "Turntable", "lyricsStyle": "Lines",
             "lyricsBackground": "Black", "lyricsColor": "From the Album", "lyricsScatter": 0.35,
             "lockRecord": true, "lockGlass": "Liquid", "glowStyle": "Edges",
             "glowThickness": 0.35, "glowBrightness": 0.6, "glowMotion": "To the Beat",
@@ -84,7 +84,7 @@ final class AftertoneDelegate: NSObject, NSApplicationDelegate {
         overlays.openSettings = { [weak self] in self?.showSettings() }
         overlays.start()
         system.refresh()
-        showSettings()
+        if Preferences.claimFirstWindow(.standard) { showSettings() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

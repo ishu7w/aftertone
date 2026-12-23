@@ -3,6 +3,24 @@ import SwiftUI
 struct PlaybackState: Equatable {
     let hasTrack: Bool
     let isPlaying: Bool
+    let hasOptions: Bool
+}
+
+// Decides when the compact Island names a song: once per song, and only while it plays.
+struct SongAnnouncer {
+    static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private var last: String?
+
+    mutating func announce(_ track: MediaTrack?, enabled: Bool) -> String? {
+        guard let track, track.isPlaying, !track.source.isBrowser, track.id != last else { return nil }
+        last = track.id
+        guard enabled else { return nil }
+        return track.artist.isEmpty ? track.title : track.title + " · " + track.artist
+    }
+
+    static func width(of text: String, limit: CGFloat) -> CGFloat {
+        min(limit, ceil((text as NSString).size(withAttributes: [.font: font]).width) + 2)
+    }
 }
 
 enum IslandPage: String, CaseIterable {
@@ -42,6 +60,20 @@ final class IslandPlacement: ObservableObject {
     static let openSpring = (response: 0.55, damping: 0.84)
     static let closeSpring = (response: 0.42, damping: 0.90)
 
+    static let gap: CGFloat = 8
+    // The outline curves in by 10 points at the top, so the sides need more room than the bottom.
+    static let margin: CGFloat = 28
+    static let bottom: CGFloat = 16
+
+    // The size of the open Island. The top row sits beside the notch, and each page gets only the height it uses.
+    static func openSize(page: IslandPage, source: MediaSource?, big: Bool, notch: CGFloat, top: CGFloat) -> CGSize {
+        let content: CGFloat = switch page {
+        case .player: source == nil ? 150 : (source?.isBrowser == true ? 154 : 184)
+        default: 158
+        }
+        return CGSize(width: max(big ? 430 : 384, notch + 176), height: top + gap + content + (big ? 22 : 0) + bottom)
+    }
+
     func setExpanded(_ value: Bool, reduceMotion: Bool) {
         let spring = value ? Self.openSpring : Self.closeSpring
         withAnimation(reduceMotion ? nil : .spring(response: spring.response, dampingFraction: spring.damping)) {
@@ -51,7 +83,12 @@ final class IslandPlacement: ObservableObject {
 
     @Published var expanded = false
     @Published var hovered = false
+    @Published var announcement: String?
+    // A notch hides the middle of the Island, so the song name moves below it.
+    @Published var announcementBelow = false
     @Published var page: IslandPage = .player
+    // Pages slide in the direction the user moves.
+    private(set) var forward = true
     @Published var compactHeight: CGFloat = 29
     @Published var expandedWidth: CGFloat = 358
     @Published var expandedHeight: CGFloat = 214
@@ -63,7 +100,14 @@ final class IslandPlacement: ObservableObject {
         let pages = IslandPage.allCases.filter(\.isEnabled)
         guard let index = pages.firstIndex(of: page) else { page = .player; return }
         let destination = min(max(0, index + direction), pages.count - 1)
-        withAnimation(.easeInOut(duration: 0.18)) { page = pages[destination] }
+        open(pages[destination], reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    func open(_ next: IslandPage, reduceMotion: Bool) {
+        guard next != page else { return }
+        let order = IslandPage.allCases
+        forward = order.firstIndex(of: next)! > order.firstIndex(of: page)!
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.32)) { page = next }
     }
 
     func scroll(_ event: NSEvent) -> Int? {

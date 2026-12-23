@@ -14,6 +14,7 @@ struct IslandSurface: View {
     @AppStorage("islandLook") private var look = "Black"
     @AppStorage("islandShape") private var shape = "Classic"
     @AppStorage("islandCover") private var coverStyle = "Big Cover"
+    @AppStorage("islandSize") private var size = "Compact"
     @AppStorage("islandCollapseOnExit") private var collapseOnExit = true
     @AppStorage("islandTimer") private var timerEnabled = true
     @AppStorage("islandNotes") private var notesEnabled = true
@@ -30,26 +31,27 @@ struct IslandSurface: View {
     @StoredViewState private var closeTask: Task<Void, Never>?
 
     @StoredViewState private var meterTint = Color.white
+    @StoredViewState private var risen = false
 
     var body: some View {
         let outline = IslandOutline(floating: shape == "Floating")
         Group {
             if placement.expanded {
-                VStack(spacing: 9) {
-                    HStack {
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
                         pages
-                        Spacer()
-                        Button(action: lyrics) {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
-                                .background(.white.opacity(0.12), in: Circle())
-                        }.accessibilityLabel("Open Lyrics")
-                        Button { expand(false) } label: {
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
-                                .background(.white.opacity(0.12), in: Circle())
-                        }.accessibilityLabel("Collapse Island")
+                        Spacer(minLength: 0)
+                        Button(action: lyrics) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                            .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
+                            .accessibilityLabel("Open Lyrics").help("Open Lyrics")
+                        Button { expand(false) } label: { Image(systemName: "chevron.up") }
+                            .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
+                            .accessibilityLabel("Collapse Island").help("Collapse")
                     }
+                    .frame(height: placement.compactHeight)
+                    .padding(.bottom, IslandPlacement.gap)
+                    .opacity(risen ? 1 : 0)
+                    .animation(.easeOut(duration: 0.25), value: risen)
                     ZStack {
                         Group {
                             switch placement.page {
@@ -68,50 +70,64 @@ struct IslandSurface: View {
                             }
                         }
                         .id(placement.page)
-                        .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 5)))
+                        .transition(reduceMotion ? .identity : .asymmetric(
+                            insertion: .opacity.combined(with: .offset(x: placement.forward ? 26 : -26)),
+                            removal: .opacity.combined(with: .offset(x: placement.forward ? -26 : 26))))
                     }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: placement.page)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: placement.page)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.horizontal, 15)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+                .padding(.horizontal, IslandPlacement.margin)
+                .padding(.bottom, IslandPlacement.bottom)
                 .frame(width: placement.expandedWidth, height: placement.expandedHeight)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.14))))
+                .onAppear { risen = true }
+                .onDisappear { risen = false }
             } else {
                 Button { expand(true) } label: {
-                    HStack {
-                        if timerEnabled, timer.end != nil {
-                            Image(systemName: "timer")
-                            Spacer()
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                Text(overlayTime(timer.remaining(at: context.date))).monospacedDigit()
+                    VStack(spacing: 0) {
+                        HStack {
+                            if timerEnabled, timer.end != nil {
+                                Image(systemName: "timer")
+                                Spacer()
+                                TimelineView(.periodic(from: .now, by: 1)) { context in
+                                    Text(overlayTime(timer.remaining(at: context.date))).monospacedDigit()
+                                }
+                            } else if timerEnabled, timer.finished {
+                                Image(systemName: "timer")
+                                Spacer()
+                                Text("Timer Done").font(.system(size: 11, weight: .semibold))
+                            } else if media.track != nil {
+                                SpinningRecord(artwork: media.artwork, size: 18, label: 0.7,
+                                               turning: media.track?.isPlaying == true && !reduceMotion)
+                                Spacer()
+                                if let name = placement.announcement, !placement.announcementBelow {
+                                    songName(name)
+                                    Spacer()
+                                }
+                                HStack(spacing: 5) {
+                                    if let system { IslandAudioOutput(system: system, compact: true) }
+                                    IslandPlaybackBars(playing: media.track?.isPlaying == true, tint: meterTint)
+                                }
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.7))
+                            } else {
+                                Spacer()
                             }
-                        } else if timerEnabled, timer.finished {
-                            Image(systemName: "timer")
-                            Spacer()
-                            Text("Timer Done").font(.system(size: 11, weight: .semibold))
-                        } else if media.track != nil {
-                            OverlayRecord(artwork: media.artwork, size: 17)
-                            Spacer()
-                            HStack(spacing: 5) {
-                                if let system { IslandAudioOutput(system: system, compact: true) }
-                                IslandPlaybackBars(playing: media.track?.isPlaying == true, tint: meterTint)
-                            }
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.7))
-                        } else {
-                            Spacer()
+                        }
+                        .frame(height: placement.compactHeight)
+                        if let name = placement.announcement, placement.announcementBelow {
+                            songName(name).frame(height: 18)
                         }
                     }
                     .padding(.horizontal, 12)
-                    .frame(height: placement.compactHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .contentShape(outline)
                 }
                 .accessibilityLabel(timerEnabled && timer.finished ? "Notch Island, timer done" : "Notch Island")
-                .transition(.opacity)
+                .accessibilityValue(placement.announcement ?? "")
+                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
             }
         }
         .buttonStyle(.plain)
@@ -120,8 +136,10 @@ struct IslandSurface: View {
                 outline.fill(.ultraThinMaterial)
                     .overlay(outline.strokeBorder(.white.opacity(0.15), lineWidth: 1))
             } else if look == "Album" {
-                outline.fill(.black).overlay(outline.fill(meterTint.opacity(0.24)))
-                    .overlay(outline.strokeBorder(meterTint.opacity(0.54), lineWidth: 1))
+                // The top stays black so the Island and the notch remain one shape.
+                outline.fill(.black)
+                    .overlay(outline.fill(LinearGradient(colors: [.clear, meterTint.opacity(0.4)], startPoint: UnitPoint(x: 0.5, y: 0.12), endPoint: .bottom)))
+                    .overlay(outline.strokeBorder(LinearGradient(colors: [.clear, meterTint.opacity(0.6)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             } else {
                 outline.fill(.black)
             }
@@ -137,6 +155,7 @@ struct IslandSurface: View {
                 scheduleCollapse()
             }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: audioPicker)
         .onChange(of: audioPicker) { _, showing in
             if showing { closeTask?.cancel() }
             else { scheduleCollapse() }
@@ -155,8 +174,14 @@ struct IslandSurface: View {
             if audioPicker { audioPicker = false } else { expand(false) }
         }
         .onChange(of: media.artwork, initial: true) { _, image in
-            meterTint = albumAccent(image) ?? .white
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.6)) {
+                meterTint = albumPalette(image).map { Color(nsColor: $0.primary.onBlack) } ?? .white
+            }
         }
+    }
+
+    private func songName(_ name: String) -> some View {
+        Text(name).font(Font(SongAnnouncer.font)).lineLimit(1).truncationMode(.tail).transition(.opacity)
     }
 
     private func scheduleCollapse() {
@@ -177,11 +202,12 @@ struct IslandSurface: View {
     }
 
     private func outputPicker(_ system: SystemFeatures) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Audio Output").font(.headline)
+                Text("Audio Output").font(.system(size: 13, weight: .bold))
                 Spacer()
                 Button("Done") { audioPicker = false }
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(meterTint)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
@@ -194,9 +220,16 @@ struct IslandSurface: View {
                                 audioOutputs = system.audioOutputs()
                             }
                         } label: {
-                            Label(output.name, systemImage: output.selected ? "checkmark" : "speaker.wave.2")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(4)
+                            HStack {
+                                Image(systemName: "speaker.wave.2.fill").foregroundStyle(.white.opacity(0.6)).frame(width: 20)
+                                Text(output.name).lineLimit(1)
+                                Spacer()
+                                if output.selected { Image(systemName: "checkmark").foregroundStyle(meterTint) }
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(.white.opacity(output.selected ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 9))
+                            .contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(output.selected ? [.isSelected] : [])
                     }
@@ -204,70 +237,34 @@ struct IslandSurface: View {
                     if outputError { Text("Couldn’t switch audio output.").font(.caption) }
                 }
             }
+            .scrollIndicators(.never)
         }
     }
 
     private var player: some View {
         Group {
             if let track = media.track {
-                VStack(spacing: 9) {
-                    HStack(spacing: 11) {
-                        Button(action: desktop) {
-                            OverlayArtwork(artwork: media.artwork, size: coverStyle == "Small Vinyl" ? 35 : 52)
-                                .clipShape(coverStyle == "Small Vinyl" ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 10)))
-                        }
-                        .accessibilityLabel("Show on Desktop")
-                        .onDrag {
-                            let provider = NSItemProvider(object: track.title as NSString)
-                            desktop()
-                            return provider
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(track.title).font(.system(size: 13, weight: .bold)).lineLimit(1)
-                            Text(track.artist).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .contextMenu {
-                            Button("Copy Track and Artist") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(
-                                    [track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " — "),
-                                    forType: .string
-                                )
-                            }
-                        }
-                        Spacer()
-                        IslandPlaybackBars(playing: track.isPlaying, tint: meterTint)
-                    }
-                    OverlayProgress(media: media, compact: true)
-                    OverlayControls(media: media, size: 16)
-                        .frame(maxWidth: .infinity)
-                        .overlay(alignment: .trailing) {
-                            if let system {
-                                Button {
-                                    audioOutputs = system.audioOutputs()
-                                    outputError = false
-                                    audioPicker.toggle()
-                                } label: {
-                                    if system.usingHeadphones {
-                                        IslandAudioOutput(system: system, compact: false, alwaysVisible: true)
-                                    } else {
-                                        Image(systemName: "laptopcomputer")
-                                    }
-                                }
-                                .foregroundStyle(.white.opacity(0.72))
-                                .accessibilityLabel("Audio Output")
-
-                            }
-                        }
-                }
+                IslandPlayer(media: media, track: track, tint: meterTint, vinyl: coverStyle == "Small Vinyl",
+                             coverSize: size == "Big" ? 76 : 60, system: system, desktop: desktop, chooseOutput: {
+                    guard let system else { return }
+                    audioOutputs = system.audioOutputs()
+                    outputError = false
+                    audioPicker = true
+                }, shown: risen)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 7) {
                     Image(systemName: "music.note")
-                        .font(.system(size: 23))
-                        .foregroundStyle(.secondary)
-                    Text("Nothing Playing").font(.system(size: 13, weight: .semibold))
-                    Text("Play music in Spotify or Music.").font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 50, height: 50).background(.white.opacity(0.1), in: Circle())
+                        .padding(.bottom, 3)
+                    Text("Nothing Playing").font(.system(size: 14, weight: .bold))
+                    Text(media.access?.message ?? "Play music in Spotify or Music.").font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.58)).multilineTextAlignment(.center)
+                    if media.access != nil {
+                        Button("Connect") { media.connect() }.buttonStyle(.bordered).controlSize(.small)
+                    }
                 }
+                .modifier(Rise(order: 0, shown: risen))
             }
         }
     }
@@ -283,19 +280,19 @@ struct IslandSurface: View {
             case .mirror: mirrorEnabled
             }
         }
-        return HStack(spacing: 3) {
+        return HStack(spacing: 0) {
             ForEach(pages, id: \.self) { page in
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { placement.page = page }
+                    placement.open(page, reduceMotion: reduceMotion)
                     resize()
                 } label: {
                     Capsule().fill(.white.opacity(placement.page == page ? 0.92 : 0.28))
-                        .frame(width: placement.page == page ? 11 : 4, height: 4)
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 3)
+                        .frame(width: placement.page == page ? 14 : 5, height: 5)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2.5)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel(page.rawValue)
+                .accessibilityLabel(page.rawValue).help(page.rawValue)
             }
         }
         .onChange(of: pages) { _, available in
@@ -304,7 +301,7 @@ struct IslandSurface: View {
     }
 
     private var timerPage: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 13) {
             if let end = timer.end {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(overlayTime(max(0, end.timeIntervalSince(context.date))))
@@ -375,7 +372,7 @@ private struct IslandOutline: InsettableShape {
     func path(in bounds: CGRect) -> Path {
         let rect = bounds.insetBy(dx: insetAmount, dy: insetAmount)
         guard rect.width > 0, rect.height > 0 else { return Path() }
-        let radius = min(rect.height / 2, 13 + max(0, min(1, (rect.height - 38) / 114)) * 9)
+        let radius = min(rect.height / 2, 13 + max(0, min(1, (rect.height - 38) / 130)) * 15)
         if floating { return Path(roundedRect: rect, cornerRadius: radius) }
 
         let shoulder = min(10, rect.height * 0.25)
@@ -402,7 +399,7 @@ private struct IslandOutline: InsettableShape {
     }
 }
 
-private struct IslandAudioOutput: View {
+struct IslandAudioOutput: View {
     @ObservedObject var system: SystemFeatures
     let compact: Bool
     var alwaysVisible = false
@@ -426,31 +423,15 @@ private struct IslandAudioOutput: View {
     }
 }
 
-private struct IslandPlaybackBars: View {
+struct IslandPlaybackBars: View {
     let playing: Bool
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     @AppStorage("lowPower") private var lowPower = false
 
-    private func barHeight(at time: TimeInterval, index: Int) -> CGFloat {
-        guard playing && !reduceMotion else { return 7.5 }
-        let offset = Double(index)
-        let phase = time * (8 + offset) + offset * 1.9
-        let wave = (sin(phase) + 1) / 2
-        return CGFloat(4 + 10 * sqrt(wave))
-    }
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: lowPower ? 0.125 : 1.0 / 16, paused: !playing || reduceMotion)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 2) {
-                ForEach(0..<5) { index in
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: 2.3, height: barHeight(at: time, index: index))
-                }
-            }.frame(width: 20, height: 15)
-        }.accessibilityHidden(true)
+        PlaybackBars(playing: playing && !reduceMotion, tint: tint, lowPower: lowPower)
+            .frame(width: 20, height: 15)
+            .accessibilityHidden(true)
     }
 }

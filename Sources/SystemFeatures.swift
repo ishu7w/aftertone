@@ -16,10 +16,11 @@ final class SystemFeatures: ObservableObject {
     private let defaults = UserDefaults.standard
     private var glowWindows: [NSWindow] = []
     private var glowViews: [GlowView] = []
-    private var glowTimer: Timer?
     private var previewEnd = 0.0
+    private var previewTask: Task<Void, Never>?
     private var rimIslandWidth: CGFloat?
     private var meter: AudioLevelMeter?
+    private var outputLatency = 0.0
     private var meterStartup: Task<Void, Never>?
     private var meterStartupNotice: Task<Void, Never>?
     private var meterStartupDelayed = false
@@ -50,7 +51,9 @@ final class SystemFeatures: ObservableObject {
     private var locked = false
     private var lockObserver: NSObjectProtocol?
     private var unlockObserver: NSObjectProtocol?
-    private var artworkTint = NSColor(srgbRed: 0.32, green: 0.77, blue: 1, alpha: 1)
+    private static let defaultTint = NSColor(srgbRed: 0.32, green: 0.77, blue: 1, alpha: 1)
+    private var artworkTint = SystemFeatures.defaultTint
+    private var artworkCompanion = SystemFeatures.defaultTint.neighbor
     private lazy var keySamples = KeyboardSamples()
 
     init() {
@@ -145,7 +148,7 @@ final class SystemFeatures: ObservableObject {
             var address = Self.outputSourceAddress
             AudioObjectRemovePropertyListenerBlock(observedOutput, &address, .main, sourceListener)
         }
-        glowTimer?.invalidate()
+        previewTask?.cancel()
     }
 
     private var glowEnabledForSession: Bool {
@@ -187,24 +190,8 @@ final class SystemFeatures: ObservableObject {
             let level: NSWindow.Level = locked ? .screenSaver : .statusBar
             if glowWindows.isEmpty { createGlowWindows(level: level) }
             glowWindows.forEach { if $0.level != level { $0.level = level } }
-            let needsUpdates = isPreview || (reactive && meter != nil && mediaPlaying != false)
-            let interval = defaults.bool(forKey: "lowPower") ? 1.0 / 15 : 1.0 / 30
-            if !needsUpdates || glowTimer.map({ $0.timeInterval != interval }) == true {
-                glowTimer?.invalidate()
-                glowTimer = nil
-            }
-            if needsUpdates && glowTimer == nil {
-                let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.renderGlow() }
-                }
-                timer.tolerance = 0.004
-                RunLoop.main.add(timer, forMode: .common)
-                glowTimer = timer
-            }
             renderGlow()
         } else {
-            glowTimer?.invalidate()
-            glowTimer = nil
             closeGlowWindows()
         }
     }
@@ -220,7 +207,11 @@ final class SystemFeatures: ObservableObject {
         }
         meterStartup = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try SystemAudioMeter() }
+                Result {
+                    try SystemAudioMeter { reading in
+                        DispatchQueue.main.async { MainActor.assumeIsolated { self?.light(reading) } }
+                    }
+                }
             }.value
             guard !Task.isCancelled, let self else { return }
             self.meterStartup = nil
@@ -241,27 +232,51 @@ final class SystemFeatures: ObservableObject {
     }
 
     func previewGlow() {
-        previewEnd = ProcessInfo.processInfo.systemUptime + 1.15
+        previewEnd = ProcessInfo.processInfo.systemUptime + 2
         refresh()
+        let brightness = max(0.42, setting("glowBrightness", fallback: 0.6))
+        glowViews.forEach { $0.preview(brightness: brightness) }
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.05))
+            guard !Task.isCancelled, let self else { return }
+            self.previewEnd = 0
+            self.refresh()
+        }
+    }
+
+    private func light(_ reading: BeatAnalyzer.Reading) {
+        guard meter != nil, glowEnabledForSession, mediaPlaying != false,
+              previewEnd <= ProcessInfo.processInfo.systemUptime else { return }
+        let brightness = setting("glowBrightness", fallback: 0.6)
+        // The beat is known before it is heard. Finding and drawing it takes about 25 ms of that time.
+        let delay = max(0, outputLatency - 0.025)
+        for view in glowViews {
+            reading.beats.forEach { view.flash($0, brightness: brightness, after: delay) }
+            if let level = reading.level { view.follow(level, brightness: brightness) }
+        }
     }
 
     func setMediaPlaying(_ playing: Bool?) {
         guard mediaPlaying != playing else { return }
         mediaPlaying = playing
         meter?.setAnalyzing(playing != false)
+        if playing == false { glowViews.forEach { $0.follow(0, brightness: 0) } }
         if locked || (defaults.bool(forKey: "glowEnabled") && defaults.string(forKey: "glowMotion") != "Steady") {
             refresh()
         }
     }
 
     func setArtwork(_ image: NSImage?) {
-        guard let color = averageAlbumColor(image) else {
-            artworkTint = NSColor(srgbRed: 0.32, green: 0.77, blue: 1, alpha: 1)
-            if !glowViews.isEmpty { renderGlow() }
-            return
+        if let palette = albumPalette(image) {
+            artworkTint = palette.primary.asLight()
+            artworkCompanion = palette.companion.asLight()
+        } else {
+            // A cover is often missing for a moment between songs. Keep the light steady until the next one.
+            guard mediaPlaying != true else { return }
+            artworkTint = Self.defaultTint
+            artworkCompanion = Self.defaultTint.neighbor
         }
-        let saturation = max(0.38, color.saturationComponent)
-        artworkTint = NSColor(hue: color.hueComponent, saturation: saturation, brightness: 1, alpha: 1)
         if !glowViews.isEmpty { renderGlow() }
     }
 
@@ -303,8 +318,7 @@ final class SystemFeatures: ObservableObject {
         meterStartupNotice?.cancel()
         meterStartupNotice = nil
         meterStartupDelayed = false
-        glowTimer?.invalidate()
-        glowTimer = nil
+        previewTask?.cancel()
         meter = nil
         closeGlowWindows()
     }
@@ -552,39 +566,19 @@ final class SystemFeatures: ObservableObject {
     }
 
     private func renderGlow() {
-        let uptime = ProcessInfo.processInfo.systemUptime
-        let remaining = previewEnd - uptime
-        if previewEnd > 0, remaining <= 0 {
-            previewEnd = 0
-            refresh()
-            return
-        }
         let brightness = setting("glowBrightness", fallback: 0.6)
-        let thickness = setting("glowThickness", fallback: 0.35)
         let reactive = defaults.string(forKey: "glowMotion") != "Steady"
-        let intensity: CGFloat
-        if remaining > 0 {
-            intensity = max(0.42, brightness) * min(1, max(0, remaining / 0.56))
-        } else if reactive, mediaPlaying == false || (meterStartup != nil && !meterStartupDelayed) {
-            intensity = 0
-        } else if reactive, let meter {
-            let pulse = CGFloat(meter.beatPulse())
-            intensity = brightness * pulse
-        } else {
-            intensity = brightness * 0.68
-        }
-        let style = defaults.string(forKey: "glowStyle") ?? "Edges"
-        let color: NSColor
-        if defaults.string(forKey: "glowColors") == "My Own" {
-            color = NSColor(hue: setting("glowHue", fallback: 0.55), saturation: 0.68, brightness: 1, alpha: 1)
-        } else {
-            color = artworkTint
-        }
-        let sweep = style == "Rim" && (remaining > 0 || (reactive && meter != nil))
-        let phase = sweep ? uptime.truncatingRemainder(dividingBy: 8) / 8 : nil
+        // Between beats the light is off. Without audio access it stays on at a steady level.
+        let resting: CGFloat
+        if !glowEnabledForSession { resting = 0 }
+        else if reactive, meter != nil || mediaPlaying == false || (meterStartup != nil && !meterStartupDelayed) { resting = 0 }
+        else { resting = brightness * 0.68 }
+        let own = defaults.string(forKey: "glowColors") == "My Own"
+        let tint = own ? NSColor(hue: setting("glowHue", fallback: 0.55), saturation: 0.68, brightness: 1, alpha: 1).inRGB : artworkTint
         for view in glowViews {
-            view.update(style: style, tint: color, thickness: thickness, intensity: intensity, rimPhase: phase,
-                        islandWidth: rimIslandWidth)
+            view.update(style: defaults.string(forKey: "glowStyle") ?? "Edges", tint: tint,
+                        companion: own ? tint.neighbor : artworkCompanion,
+                        thickness: setting("glowThickness", fallback: 0.35), resting: resting, islandWidth: rimIslandWidth)
         }
     }
 
@@ -680,6 +674,7 @@ final class SystemFeatures: ObservableObject {
             }
         }
         outputName = audioName(device) ?? "System Output"
+        outputLatency = device == kAudioObjectUnknown ? 0 : outputDelay(of: device)
         var source: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         let headphonesPort: UInt32 = 0x6864706E // 'hdpn'

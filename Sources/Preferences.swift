@@ -21,7 +21,7 @@ enum Preferences {
         "glowThickness": 0...1, "glowBrightness": 0...1, "islandWidth": 0...1
     ]
     static let switches = ["islandEnabled", "islandCollapseOnExit", "islandTimer", "islandNotes", "islandWeather",
-                           "islandCalendar", "islandMirror", "lockRecord", "lyricsCover", "headphonesEnabled", "lowPower"]
+                           "islandCalendar", "islandMirror", "islandSongName", "lockRecord", "lyricsCover", "headphonesEnabled", "lowPower"]
     // Migrate private and device-specific state locally. Never include it in portable files.
     static let local = ["islandMemo", "lyricsEnabled", "browserEnabled", "lockEnabled", "lyricsLocked", "glowOnLock",
                         "lockEffectsAwake", "lockSound", "unlockSound", "desktopEnabled", "lyricsDesktop", "lyricsAwake",
@@ -39,6 +39,13 @@ enum Preferences {
         defaults.setPersistentDomain(current, forName: new)
     }
 
+    // The main window introduces the app once. Later launches, including login, stay in the menu bar.
+    static func claimFirstWindow(_ defaults: UserDefaults) -> Bool {
+        guard !defaults.bool(forKey: "didShowWindow") else { return false }
+        defaults.set(true, forKey: "didShowWindow")
+        return true
+    }
+
     struct File: Codable {
         var version = 1
         var styles: [String: String]
@@ -54,7 +61,7 @@ enum Preferences {
                 levels[key] = defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key)
             }
             flags = Dictionary(uniqueKeysWithValues: switches.map { key in
-                (key, defaults.object(forKey: key) == nil ? key == "islandCollapseOnExit" : defaults.bool(forKey: key))
+                (key, defaults.object(forKey: key) == nil ? ["islandCollapseOnExit", "islandSongName"].contains(key) : defaults.bool(forKey: key))
             })
         }
 

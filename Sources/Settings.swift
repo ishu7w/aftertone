@@ -130,6 +130,7 @@ struct SettingsView: View {
             slider("Extra width", "islandWidth", 0)
             options("Player Cover", "islandCover", "Big Cover", ["Big Cover", "Small Vinyl"])
             toggle("Collapse on Pointer Exit", "Close the expanded Island when the pointer leaves", "cursorarrow", "islandCollapseOnExit", true)
+            toggle("Song Name", "Show the title for a moment when a new song starts", "music.note", "islandSongName", true)
             label("Shape")
             options(nil, "islandShape", "Classic", ["Classic", "Floating"])
             label("Pages")
@@ -200,6 +201,10 @@ struct SettingsView: View {
                     return true
                 }
             if let message = media.lyricsMessage { hint(message) }
+            if media.track == nil, let access = media.access {
+                hint(access.message)
+                Button("Connect Spotify or Music") { media.connect() }.buttonStyle(.bordered)
+            }
             if media.canRetryLyrics {
                 Button("Retry Lyrics") { media.retryLyrics() }.buttonStyle(.bordered)
             }
@@ -211,6 +216,13 @@ struct SettingsView: View {
                     .monospacedDigit().foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
                 Button("Reset") { lyricsOffset = 0 }.disabled(abs(lyricsOffset) < 0.01)
             }.padding(11).modifier(Card())
+            if !media.lyrics.isEmpty {
+                HStack {
+                    Text("This song only")
+                    Spacer()
+                    SongTimingControl(media: media, subtle: false)
+                }.padding(.leading, 11).padding(6).modifier(Card())
+            }
             label("Text Color")
             options(nil, "lyricsColor", "From the Album", ["From the Album", "White", "Cyan", "Pink", "Green"])
             label("Movement")
@@ -306,7 +318,7 @@ struct SettingsView: View {
                 }.frame(width: 64, height: 62, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(media.track?.title ?? "Nothing Playing").font(.system(size: 16, weight: .bold)).lineLimit(1)
-                    Text(media.track?.artist ?? "Play a song in Spotify or Music").font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(media.track?.artist ?? (media.access == nil ? "Play a song in Spotify or Music" : "Not connected")).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
 
