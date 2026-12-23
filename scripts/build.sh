@@ -35,6 +35,8 @@ else
     mkdir "$build_dir/Symbols"
     mv "$binary.dSYM" "$build_dir/Symbols/"
 fi
+# The debug symbols live beside the app. What is left of them inside names the folders of the Mac that built it.
+xcrun strip -S -no_code_signature_warning "$binary"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - --options runtime --entitlements Resources/Entitlements.plist "$app"
 codesign --verify --strict "$app"

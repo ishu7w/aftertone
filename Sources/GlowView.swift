@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QuartzCore
 
 // Light around the screen. Kicks light the whole figure in the cover's main color, and snares light a part of it
@@ -20,12 +21,14 @@ final class GlowView: NSView {
     private var body: Float = 0
     private var main = Figure()
     private var accent = Figure()
-    private var limiter = FlashLimiter()
+    // One count for every display and every new window, or a second display or a preview could go past the limit.
+    private static var limiter = FlashLimiter()
     private var flashes = 0
     private var settles = 0
     private var built = CGSize.zero
     var physicalNotch = CGSize.zero
-    private var notchWidth: CGFloat = 0
+    private var notch = CGSize.zero
+    private var outlines: [CALayer] = []
     var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
     override init(frame frameRect: NSRect) {
@@ -41,8 +44,8 @@ final class GlowView: NSView {
         if built != bounds.size { rebuild() }
     }
 
-    func update(style: String, tint: NSColor, companion: NSColor, thickness: CGFloat, resting: CGFloat, islandWidth: CGFloat?) {
-        let width = physicalNotch.height > 0 ? (islandWidth ?? physicalNotch.width + 14) : 0
+    func update(style: String, tint: NSColor, companion: NSColor, thickness: CGFloat, resting: CGFloat, island: CGSize?) {
+        let notch = physicalNotch.height > 0 ? (island ?? CGSize(width: physicalNotch.width + 14, height: physicalNotch.height)) : .zero
         let level = Float(min(1, max(0, resting)))
         let steadyChanged = (self.resting > 0) != (level > 0)
         let recolor = self.tint != tint || self.companion != companion || (style == "Rim" && steadyChanged)
@@ -51,10 +54,14 @@ final class GlowView: NSView {
         reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let levelChanged = self.resting != level
         self.resting = level
-        if self.style != style || abs(self.thickness - thickness) > 0.001 || (style == "Rim" && notchWidth != width) {
+        if style == "Rim", self.style == style, abs(self.thickness - thickness) <= 0.001, self.notch != notch, !recolor {
+            self.notch = notch
+            followIsland()
+        } else if self.style != style || abs(self.thickness - thickness) > 0.001 || (style == "Rim" && self.notch != notch) {
+            if self.style == style, self.notch != .zero { layer?.add(CATransition(), forKey: "outline") }
             self.style = style
             self.thickness = thickness
-            notchWidth = width
+            self.notch = notch
             rebuild()
         } else if recolor {
             // Cross-fade between covers instead of switching at once.
@@ -67,6 +74,19 @@ final class GlowView: NSView {
         if levelChanged {
             body = 0
             settle(over: 0.3)
+        }
+    }
+
+    // The light moves to the Island's new outline. The outline is drawn away from the interface, and running flashes go on.
+    private func followIsland() {
+        let rim = Rim(size: bounds.size, notch: notch, thickness: thickness)
+        Task { [weak self] in
+            guard let picture = await Task.detached(priority: .userInitiated, operation: { rim.picture }).value,
+                  let self, self.style == "Rim", rim == Rim(size: self.bounds.size, notch: self.notch, thickness: self.thickness) else { return }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.3)
+            self.outlines.forEach { $0.contents = picture }
+            CATransaction.commit()
         }
     }
 
@@ -83,7 +103,7 @@ final class GlowView: NSView {
     func flash(_ beat: Beat, brightness: CGFloat, after delay: Double = 0) {
         let now = CACurrentMediaTime()
         let wanted = Float(brightness) * (0.34 + 0.66 * beat.strength) * (beat.kind == .snare ? 0.85 : 1)
-        var peak = min(1, limiter.limit(wanted, at: now + delay))
+        var peak = min(1, Self.limiter.limit(wanted, at: now + delay))
         if reduceMotion { peak *= 0.6 }
         let figure = beat.kind == .kick ? main : accent
         // Light fades before the next beat, so fast songs flicker less and slow songs breathe.
@@ -109,11 +129,15 @@ final class GlowView: NSView {
         glow.beginTime = start
         // Flashes add to the light already there, so an early beat never cuts the last one off.
         glow.isAdditive = true
+        // The whole screen is put together again for every frame of the light, so Low Power Mode uses half as many.
+        let frames: Float = PowerSaving.wanted ? 30 : 60
+        let pace = CAFrameRateRange(minimum: frames / 2, maximum: frames, preferred: frames)
+        glow.preferredFrameRateRange = pace
         figure.light.add(glow, forKey: "flash\(flashes % 4)")
         guard !reduceMotion else { return }
 
         if style == "Rim" {
-            turn(beat.kind, by: beat.drop ? 0.25 : 0.08, over: length, at: start)
+            turn(beat.kind, by: beat.drop ? 0.25 : 0.08, over: length, at: start, pace: pace)
         } else {
             let push = CGFloat(0.12 + 0.2 * beat.strength) * (beat.drop ? 1.5 : 1)
             var pushes: [CGFloat] = [0, push]
@@ -132,6 +156,7 @@ final class GlowView: NSView {
                 swell.duration = length
                 swell.beginTime = start
                 swell.isAdditive = true
+                swell.preferredFrameRateRange = pace
                 shape.layer.add(swell, forKey: "swell\(flashes % 4)")
             }
         }
@@ -139,14 +164,13 @@ final class GlowView: NSView {
 
     // Shows one bar: kick, snare, kick, snare.
     func preview(brightness: CGFloat) {
-        limiter = FlashLimiter()
         for (index, kind) in [Beat.Kind.kick, .snare, .kick, .snare].enumerated() {
             flash(Beat(kind: kind, strength: index == 2 ? 1 : 0.85, spacing: 0.46), brightness: brightness, after: Double(index) * 0.46)
         }
     }
 
     // The bright side of the rim moves on with each beat.
-    private func turn(_ kind: Beat.Kind, by step: Double, over length: Double, at start: Double) {
+    private func turn(_ kind: Beat.Kind, by step: Double, over length: Double, at start: Double, pace: CAFrameRateRange) {
         guard let shape = (kind == .kick ? main : accent).shapes.first else { return }
         let from = kind == .kick ? main.angle : accent.angle
         let to = from + step * 2 * .pi
@@ -155,6 +179,7 @@ final class GlowView: NSView {
         turn.values = (0...8).map { NSValue(point: Self.point(at: from + (to - from) * (1 - pow(1 - Double($0) / 8, 3)))) }
         turn.duration = length
         turn.beginTime = start
+        turn.preferredFrameRateRange = pace
         turn.fillMode = .both
         turn.isRemovedOnCompletion = false
         shape.layer.add(turn, forKey: "turn")
@@ -206,13 +231,14 @@ final class GlowView: NSView {
         main = Figure(angle: main.angle)
         accent = Figure(angle: main.angle + .pi)
         built = bounds.size
+        outlines = []
         let width = bounds.width
         let height = bounds.height
         // The light is drawn short of its full reach, because each beat pushes it further in.
         let reach = (12 + thickness * 146) * 1.4
         switch style {
         case "Rim":
-            let mask = rimMask()
+            let mask = Rim(size: bounds.size, notch: notch, thickness: thickness).picture
             for second in [false, true] {
                 let sweep = CAGradientLayer()
                 sweep.type = .conic
@@ -225,6 +251,7 @@ final class GlowView: NSView {
                 cut.frame = bounds
                 cut.contents = mask
                 sweep.mask = cut
+                outlines.append(cut)
                 if second { accent.shapes.append((sweep, "")) } else { main.shapes.append((sweep, "")) }
             }
         case "Corners":
@@ -285,17 +312,34 @@ final class GlowView: NSView {
     }
 
     private static let falloff: [NSNumber] = [0, 0.14, 0.32, 0.55, 0.78, 1]
+}
+
+// The outline of the screen and the Island as a soft line.
+private struct Rim: Hashable, Sendable {
+    let size: CGSize
+    let notch: CGSize
+    let thickness: CGFloat
+
+    // A song switches between two outlines, so the last few are kept.
+    private static let known = OSAllocatedUnfairLock<[(rim: Rim, picture: CGImage)]>(uncheckedState: [])
+
+    var picture: CGImage? {
+        if let old = Self.known.withLockUnchecked({ $0.first { $0.rim == self }?.picture }) { return old }
+        guard let made = draw() else { return nil }
+        Self.known.withLockUnchecked { $0 = Array($0.suffix(3)) + [(self, made)] }
+        return made
+    }
 
     // The soft outline is drawn once into a picture. Stroking it live cost eleven wide lines on every frame.
-    private func rimMask() -> CGImage? {
+    private func draw() -> CGImage? {
         // Half size is enough for a blur. Half floats keep the faint outer part from showing steps.
         let detail = 0.5
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
-              let context = CGContext(data: nil, width: Int(bounds.width * detail), height: Int(bounds.height * detail),
+              let context = CGContext(data: nil, width: Int(size.width * detail), height: Int(size.height * detail),
                                       bitsPerComponent: 16, bytesPerRow: 0, space: space, bitmapInfo: info) else { return nil }
         context.scaleBy(x: detail, y: detail)
-        let path = rimPath()
+        let path = outline
         let scale = 0.72 + thickness * 0.8
         let core = 4.5 * scale, reach = 112 * scale
         var painted = 0.0
@@ -316,13 +360,13 @@ final class GlowView: NSView {
         return context.makeImage()
     }
 
-    private func rimPath() -> CGPath {
-        let rect = bounds.insetBy(dx: 1.5, dy: 1.5)
+    private var outline: CGPath {
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
         let radius: CGFloat = 10
-        let notchHalf = min(rect.width * 0.20, notchWidth / 2)
-        let notchDepth = min(rect.height * 0.08, physicalNotch.height)
+        let notchHalf = min(rect.width * 0.20, notch.width / 2)
+        let notchDepth = min(rect.height * 0.08, notch.height)
         let shoulder = min(10, notchDepth * 0.25)
-        let lowerRadius = min(13, notchDepth / 2)
+        let lowerRadius = min(13 + max(0, notchDepth - 38) / 130 * 15, notchDepth / 2)
         let mid = rect.midX
         let path = CGMutablePath()
         path.move(to: CGPoint(x: rect.minX + radius, y: rect.maxY))

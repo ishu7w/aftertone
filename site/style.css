@@ -25,7 +25,7 @@ p { margin: 0; max-width: 34em; text-wrap: pretty; } small { font-size: 14px; op
 /* the bar, where a Mac has its menus */
 #bar { position: fixed; z-index: 20; inset: 0 0 auto; height: 44px; display: flex; align-items: center; padding: 0 20px; font-size: 14px; font-weight: 500; transition: color .5s; pointer-events: none; }
 #bar > *, #bar nav a { pointer-events: auto; } #bar a { text-decoration: none; display: flex; align-items: center; height: 44px; }
-#bar .mark { margin-right: 12px; } #bar svg { width: 20px; height: 20px; } #bar nav { display: flex; } #bar nav a { padding: 0 10px; border-radius: 7px; opacity: .82; transition: opacity .2s; } #bar nav a:hover, #bar nav a[aria-current] { opacity: 1; } #bar nav a[aria-current] { font-weight: 700; }
+#bar .mark { margin-right: 12px; } #bar svg { width: 20px; height: 20px; } #bar .mark svg { width: 28px; } #bar nav { display: flex; } #bar nav a { padding: 0 10px; border-radius: 7px; opacity: .82; transition: opacity .2s; } #bar nav a:hover, #bar nav a[aria-current] { opacity: 1; } #bar nav a[aria-current] { font-weight: 700; }
 #clock { margin-left: auto; font-variant-numeric: tabular-nums; opacity: .82; padding-right: 18px; } #bar .get { font-weight: 700; }
 .ink #bar { color: var(--ink); }
 
@@ -111,7 +111,7 @@ footer { position: absolute; left: var(--gut); right: var(--gut); bottom: 24px; 
 
 .track { pointer-events: none; } .track :is(button, input, textarea, label, canvas, #strip, #eq) { pointer-events: auto; } /* anywhere else on the record, the record itself can be turned */
 @media (max-width: 1180px) { footer { flex-wrap: wrap; gap: 0 34px; } footer > p { order: 5; flex: 1 1 100%; max-width: none; } #bar { font-size: 13px; } #bar nav a { padding: 0 6px; } #bar .mark { margin-right: 6px; } } @media (max-width: 1080px) { #clock { display: none; } #bar .get { margin-left: auto; } }
-@media (max-width: 900px) { #bar nav { display: none; } #bar { padding: 0 16px; } .mark svg { width: 24px !important; height: 24px !important; }
+@media (max-width: 900px) { #bar nav { display: none; } #bar { padding: 0 16px; } #bar .mark svg { width: 33px; height: 24px; }
   body { font-size: 17px; } .copy { top: auto; bottom: 4vh; translate: none; width: auto; right: var(--gut); gap: 14px; } #island h2 { font-size: clamp(34px, 9.6vw, 70px); }
   .say { top: auto; bottom: 5vh; width: auto; right: var(--gut); } .say > div { top: auto; bottom: 0; translate: none; gap: 14px; } .say h2 { font-size: clamp(34px, 9.6vw, 70px); }
   .track { width: 90vw; margin-left: -45vw; } .caps { gap: 8px; } .facts { gap: 22px; } .facts * { font-size: min(1em, 25px); } #num5 { font-size: 124px; } .intro { right: var(--gut); max-width: 560px; } .hear { right: auto; left: 50%; translate: -50% 0; top: auto; bottom: 148px; } h2 { font-size: clamp(34px, 10vw, 80px); } #lyrics .mid { font-size: clamp(27px, 8.1vw, 80px); } }

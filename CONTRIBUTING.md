@@ -12,7 +12,7 @@ open .build/Aftertone.app
 bash scripts/check-media.sh
 ```
 
-Run in a logged-in macOS session. The tests use AppKit, offline provider responses and synthetic audio. For packaging changes, run `bash scripts/package.sh --local`. The generated app, symbols and ZIP stay in `.build/`.
+Run in a logged-in macOS session. The tests use AppKit, offline provider responses and synthetic audio. For packaging changes, run `bash scripts/package.sh --local`. The generated app, symbols, ZIP and disk image stay in `.build/`.
 
 ## Pull requests
 

@@ -40,7 +40,8 @@ struct LyricScore: Equatable {
             if last.text.isEmpty { kept[kept.count - 1] = line }
         }
         let texts = source.map { Self.words(in: $0) }
-        let pace = Self.pace(source, texts, duration: duration)
+        let weighed = texts.map { Self.weights($0.map(\.text)) }
+        let pace = Self.pace(source, weighed)
         var result: [Line] = []
 
         func pause(from start: Double, to end: Double, last: Bool = false) {
@@ -62,7 +63,7 @@ struct LyricScore: Equatable {
                 continue
             }
             let exact = line.wordOffsets.count == words.count && (line.wordOffsets.last ?? length) < length
-            let weights = Self.weights(words.map(\.text))
+            let weights = weighed[index]
             let sung = exact ? min(length, line.wordOffsets.last! + max(0.35, weights.last! * pace * 1.4))
                 : Self.sungLength(weight: weights.reduce(0, +), pace: pace, available: length)
             var starts = exact ? line.wordOffsets : []
@@ -104,6 +105,24 @@ struct LyricScore: Equatable {
         return (Moment(line: moment.line + 1, word: 0), lines[moment.line + 1].start)
     }
 
+    // Whether the Island shows a line now, and when that changes. Lines stay through short rests, hide in long breaks
+    // and return just before the voice does.
+    func strip(at time: Double) -> (shown: Bool, change: Double?) {
+        let lead = 0.5
+        func shows(_ index: Int) -> Bool {
+            guard lines.indices.contains(index) else { return false }
+            switch lines[index].pause {
+            case .none: return true
+            case .countdown: return false
+            case .rest: return index > 0 && index + 1 < lines.count
+            }
+        }
+        let line = moment(at: time + lead).line
+        let shown = shows(line)
+        let next = ((line + 1)..<max(line + 1, lines.count)).first { shows($0) != shown }
+        return (shown, next.map { lines[$0].start - lead })
+    }
+
     // MARK: Words
 
     private static func words(in line: LyricLine) -> [(text: String, range: NSRange)] {
@@ -115,6 +134,7 @@ struct LyricScore: Equatable {
                 words[words.count - 1] = (last.0 + piece, NSRange(location: last.1.location, length: last.1.length + range.length))
             } else { words.append((piece, range)) }
         }
+        words.removeAll { !hasLetters($0.0) }
         guard line.wordOffsets.isEmpty, line.text.unicodeScalars.contains(where: isUnspaced) else { return words }
         // Chinese, Japanese and Thai have no spaces. Ask the system where their words begin.
         return words.flatMap { word -> [(String, NSRange)] in
@@ -131,6 +151,11 @@ struct LyricScore: Equatable {
                 return (source.substring(with: range), range)
             }
         }
+    }
+
+    // Some lyrics carry direction marks and spaces without a width. Nobody can see or sing them.
+    private static func hasLetters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { ![.format, .control].contains($0.properties.generalCategory) }
     }
 
     private static func isUnspaced(_ scalar: Unicode.Scalar) -> Bool {
@@ -179,11 +204,11 @@ struct LyricScore: Equatable {
     }
 
     // Lines sung back to back show how fast this singer goes. Lines before a pause only look slower.
-    private static func pace(_ source: [LyricLine], _ texts: [[(text: String, range: NSRange)]], duration: Double) -> Double {
+    private static func pace(_ source: [LyricLine], _ weights: [[Double]]) -> Double {
         let samples = source.indices.dropLast().compactMap { index -> Double? in
             let length = source[index + 1].time - source[index].time
-            guard !texts[index].isEmpty, length > 0.4 else { return nil }
-            return length / weights(texts[index].map(\.text)).reduce(0, +)
+            guard !weights[index].isEmpty, length > 0.4 else { return nil }
+            return length / weights[index].reduce(0, +)
         }.sorted()
         guard samples.count >= 4 else { return 0.28 }
         return min(0.6, max(0.12, samples[Int(Double(samples.count - 1) * 0.35)] * 0.95))

@@ -3,12 +3,19 @@ import Foundation
 @main
 struct LyricsChecks {
     @MainActor static func main() async throws {
-        try checkInterface()
+        try await checkInterface()
         try await checkDailyUse()
         checkMotion()
-        // A mistake in the glass drawing code would only show as a missing effect, so compile it here.
-        let glass = await LiquidView.works()
-        precondition(glass, "The liquid glass cover could not be prepared")
+        await checkControls()
+        checkMenu()
+        checkSwipes()
+        checkSettings()
+        await checkLock()
+        try await checkCore()
+        try checkIsland()
+        // A mistake in the drawing code of the cover light would only show as a missing effect, so compile it here.
+        let light = await CoverGlowView.works()
+        precondition(light, "The cover light could not be prepared")
         var seek = SeekState()
         seek.begin(trackID: "first", position: 20)
         let old = seek.revision

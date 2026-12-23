@@ -44,6 +44,10 @@ ditto -x -k "$artifact" "$stage/extracted"
 verified="$stage/extracted/Aftertone.app"
 binary="$verified/Contents/MacOS/Aftertone"
 codesign --verify --strict --all-architectures "$verified"
+# A public app must not carry the name or the folders of the person who built it.
+if LC_ALL=C grep -rqaF -e "$HOME/" -e "$PWD/" "$verified"; then
+    echo "The app contains folders of this Mac" >&2; exit 1
+fi
 for arch in arm64 x86_64; do
     xcrun lipo "$binary" -verify_arch "$arch"
     xcrun vtool -arch "$arch" -show-build "$binary" | grep -E 'minos 14\.0(\.0)?$' >/dev/null
@@ -57,9 +61,12 @@ if [[ "$mode" == --distribute ]]; then
     spctl --assess --type execute --verbose "$verified"
     cp "$stage/result.json" "$stage/output/notarization.json"
 fi
-(cd "$stage/output" && shasum -a 256 "$name.zip" > "$name.zip.sha256" && shasum -a 256 -c "$name.zip.sha256")
+bash scripts/disk-image.sh "$verified" "$stage/output/$name.dmg"
+for file in "$name.zip" "$name.dmg"; do
+    (cd "$stage/output" && shasum -a 256 "$file" > "$file.sha256" && shasum -a 256 -c "$file.sha256")
+done
 ditto .build/universal/Symbols "$stage/output/Symbols"
 mkdir -p .build/release
 dest=$(mktemp -d "$PWD/.build/release/$name.XXXXXX")
 mv "$stage/output"/* "$dest/"
-echo "$dest/$name.zip"
+printf '%s\n' "$dest/$name.zip" "$dest/$name.dmg"

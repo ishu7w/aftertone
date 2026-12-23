@@ -59,7 +59,7 @@ final class RecordView: NSView {
         renderer.scale = max(2, window?.backingScaleFactor ?? 2)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        record.contents = renderer.cgImage
+        record.contents = renderer.cgImage.map(DisplayColors.matched)
         CATransaction.commit()
         if changed {
             let fade = CATransition()

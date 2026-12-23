@@ -1,7 +1,5 @@
 import AppKit
-import AVFoundation
 import CoreLocation
-import EventKit
 import SwiftUI
 
 @MainActor
@@ -9,169 +7,208 @@ final class IslandTimer: ObservableObject {
     @Published var hours = 0
     @Published var minutes = 5
     @Published var seconds = 0
-    @Published var end: Date?
+    @Published private(set) var end: Date?
+    // What was left when the timer was paused.
+    @Published private(set) var paused: TimeInterval?
     @Published var finished = false
+    // The whole time, with every minute added on the way.
+    private(set) var length: TimeInterval = 0
     private var alarm: Task<Void, Never>?
+    private var bell: NSSound?
+    // What was left at the end, for the moment in which the numbers fade away.
+    private var last: TimeInterval = 0
+    // macOS slows down apps that show nothing. A running timer has to ring on time.
+    private var activity: NSObjectProtocol?
     deinit { alarm?.cancel() }
+    static let longest: TimeInterval = 86_400
     var duration: Int { hours * 3600 + minutes * 60 + seconds }
+    var active: Bool { end != nil || paused != nil }
 
     func start() {
-        let length = duration
-        guard length > 0 else { return }
+        guard duration > 0 else { return }
         cancel()
-        end = Date().addingTimeInterval(Double(length))
-        alarm = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(length))
-            guard !Task.isCancelled, let self else { return }
-            self.end = nil
-            self.finished = true
-            NSSound.beep()
-        }
+        length = Double(duration)
+        run(until: Date().addingTimeInterval(length))
+    }
+
+    func start(minutes: Int) {
+        hours = minutes / 60
+        self.minutes = minutes % 60
+        seconds = 0
+        start()
+    }
+
+    func pause() {
+        guard let end else { return }
+        stop()
+        paused = max(0.1, end.timeIntervalSinceNow)
+        self.end = nil
+    }
+
+    func resume() {
+        if let paused { run(until: Date().addingTimeInterval(paused)) }
+    }
+
+    func add(_ more: TimeInterval) {
+        let more = min(more, Self.longest - length)
+        guard active, more > 0 else { return }
+        length += more
+        if let paused { self.paused = paused + more }
+        if let end { run(until: end.addingTimeInterval(more)) }
     }
 
     func cancel() {
-        alarm?.cancel()
+        last = remaining(at: Date())
+        stop()
+        bell?.stop()
         end = nil
+        paused = nil
         finished = false
     }
 
-    func remaining(at date: Date) -> TimeInterval { max(0, end?.timeIntervalSince(date) ?? 0) }
-}
+    private func stop() {
+        alarm?.cancel()
+        activity.map(ProcessInfo.processInfo.endActivity)
+        activity = nil
+    }
 
-struct IslandCalendar: View {
-    @StoredViewState private var events: [EKEvent] = []
-    @StoredViewState private var message = "Allow Calendar to see your next events."
-    @StoredViewState private var store = EKEventStore()
-    @StoredViewState private var requestingAccess = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if events.isEmpty {
-                Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
-                if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
-                    Button("Allow Calendar") { requestingAccess = true }
-                        .disabled(requestingAccess)
-                }
-            } else {
-                ForEach(events, id: \.self) { event in
-                    HStack {
-                        Text(event.title ?? "Event").lineLimit(1)
-                        Spacer()
-                        Text(event.startDate, style: .time).foregroundStyle(.secondary)
-                    }
-                    .font(.system(size: 11))
-                }
+    private func run(until end: Date) {
+        stop()
+        self.end = end
+        paused = nil
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Timer")
+        alarm = Task { @MainActor [weak self] in
+            // Without a limit macOS may wake a long timer half a minute late.
+            try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow), tolerance: .milliseconds(20))
+            guard !Task.isCancelled, let self else { return }
+            last = 0
+            self.end = nil
+            finished = true
+            // Three times, unless someone answers.
+            for _ in 0..<3 {
+                ring()
+                try? await Task.sleep(for: .seconds(1.7))
+                guard !Task.isCancelled else { return }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task { await load(request: false) }
-        .task(id: requestingAccess) {
-            guard requestingAccess else { return }
-            await load(request: true)
-            requestingAccess = false
+            stop()
         }
     }
 
-    @MainActor private func load(request: Bool) async {
-        do {
-            if request { _ = try await store.requestFullAccessToEvents() }
-            guard !Task.isCancelled else { return }
-            if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
-                message = "Allow Calendar to see your next events."
-                return
-            }
-            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
-                message = "Allow Calendar access in System Settings."
-                return
-            }
-            let start = Date()
-            let predicate = store.predicateForEvents(withStart: start, end: start.addingTimeInterval(86400), calendars: nil)
-            events = Array(store.events(matching: predicate).sorted { $0.startDate < $1.startDate }.prefix(4))
-            message = "No events in the next 24 hours."
-        } catch {
-            message = "Calendar access is unavailable."
-        }
+    private func ring() {
+        bell = bell ?? NSSound(named: "Glass")
+        bell?.stop()
+        if bell?.play() != true { NSSound.beep() }
     }
-}
 
-struct IslandWeather: View {
-    @ObservedObject var model: IslandForecast
+    func remaining(at date: Date) -> TimeInterval { paused ?? end.map { max(0, $0.timeIntervalSince(date)) } ?? last }
 
-    var body: some View {
-        VStack(spacing: 9) {
-            if let forecast = model.forecast {
-                HStack(spacing: 7) {
-                    Image(systemName: forecast.current.icon)
-                    Text(forecast.current.temperature.formatted(.number.precision(.fractionLength(0))) + "°")
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
-                    Spacer()
-                    Link("Open-Meteo", destination: URL(string: "https://open-meteo.com")!)
-                        .font(.system(size: 9)).foregroundStyle(.secondary)
-                    Button { model.request() } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(model.loading)
-                    .accessibilityLabel("Refresh Weather")
-                }
-                HStack {
-                    ForEach(Array(forecast.hours.filter { $0.time > Date().timeIntervalSince1970 }.prefix(6))) { hour in
-                        VStack(spacing: 5) {
-                            Text(Date(timeIntervalSince1970: hour.time).formatted(.dateTime.hour()))
-                            Image(systemName: hour.reading.icon)
-                            Text(hour.reading.temperature.formatted(.number.precision(.fractionLength(0))) + "°")
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                if let message = model.message {
-                    Text(message).font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            } else {
-                Text(model.message ?? "See the current weather and the next six hours.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Button(model.loading ? "Loading…" : "Use My Location") { model.request() }
-                    .disabled(model.loading)
-                    .padding(.horizontal, 11).padding(.vertical, 5)
-                    .background(.white.opacity(0.12), in: Capsule())
-                Text("Shares approximate coordinates with Open-Meteo.")
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
-            }
-        }
-        .onAppear { model.refreshIfStale() }
+    // A second counts until it is over, so five minutes begin with 5:00 and 0:00 is the end.
+    static func seconds(_ left: TimeInterval) -> TimeInterval { max(0, (left - 0.01).rounded(.up)) }
+
+    static func text(_ left: TimeInterval) -> String { overlayTime(seconds(left)) }
+
+    // The same time in words, for VoiceOver.
+    static func spoken(_ left: TimeInterval) -> String {
+        Duration.seconds(seconds(left)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
     }
+
+    static func name(_ length: TimeInterval) -> String {
+        let total = Int(length.rounded()), minutes = total / 60 % 60, seconds = total % 60
+        let parts = [(total / 3600, "hr"), (minutes, "min"), (seconds, "sec")].filter { $0.0 > 0 }
+        return parts.map { "\($0.0) \($0.1)" }.joined(separator: " ")
+    }
+
+    // The number after a turn of the wheel. It goes round at both ends.
+    static func turned(_ value: Int, by change: Int, count: Int) -> Int {
+        ((value + change) % count + count) % count
+    }
+
+    // How much room the time needs beside the notch. Nothing when there is no timer.
+    var compactWidth: CGFloat {
+        guard active else { return finished ? 14 : 0 }
+        let longest = length >= 36_000 ? "00:00:00" : (length >= 3600 ? "0:00:00" : (length >= 600 ? "00:00" : "0:00"))
+        return ceil((longest as NSString).size(withAttributes: [.font: Self.font]).width)
+    }
+
+    static let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
 }
 
 struct ForecastResponse: Decodable {
     struct Reading: Decodable {
         let temperature: Double
         let code: Int
+        var feels: Double?
+        var day: Int?
+        var rain: Double?
         enum CodingKeys: String, CodingKey {
             case temperature = "temperature_2m"
             case code = "weather_code"
+            case feels = "apparent_temperature"
+            case day = "is_day"
         }
+        private var night: Bool { day == 0 }
+
         var icon: String {
             switch code {
-            case 0: "sun.max.fill"
-            case 1...2: "cloud.sun.fill"
+            case 0: night ? "moon.stars.fill" : "sun.max.fill"
+            case 1...2: night ? "cloud.moon.fill" : "cloud.sun.fill"
             case 3: "cloud.fill"
             case 45...48: "cloud.fog.fill"
+            case 51...55: "cloud.drizzle.fill"
+            case 56...57, 66...67: "cloud.sleet.fill"
+            case 65, 82: "cloud.heavyrain.fill"
             case 71...77, 85...86: "cloud.snow.fill"
+            case 80...81: night ? "cloud.moon.rain.fill" : "cloud.sun.rain.fill"
             case 95...99: "cloud.bolt.rain.fill"
             default: "cloud.rain.fill"
             }
         }
+
+        var name: String {
+            switch code {
+            case 0: night ? "Clear" : "Sunny"
+            case 1: night ? "Mostly Clear" : "Mostly Sunny"
+            case 2: "Partly Cloudy"
+            case 3: "Cloudy"
+            case 45...48: "Fog"
+            case 51...55: "Drizzle"
+            case 56...57, 66...67: "Freezing Rain"
+            case 61: "Light Rain"
+            case 65: "Heavy Rain"
+            case 71: "Light Snow"
+            case 75: "Heavy Snow"
+            case 72...77: "Snow"
+            case 80...81: "Showers"
+            case 82: "Heavy Showers"
+            case 85...86: "Snow Showers"
+            case 95...99: "Thunderstorm"
+            default: "Rain"
+            }
+        }
+
+        // A small chance is not worth a line.
+        var rainText: String? { rain.flatMap { $0 >= 10 ? "\(Int($0.rounded()))%" : nil } }
     }
     struct Hourly: Decodable {
         let time: [Double]
-        let temperature: [Double]
-        let code: [Int]
+        let temperature: [Double?]
+        let code: [Int?]
+        let day: [Int?]?
+        let rain: [Double?]?
         enum CodingKeys: String, CodingKey {
             case time
             case temperature = "temperature_2m"
             case code = "weather_code"
+            case day = "is_day"
+            case rain = "precipitation_probability"
+        }
+    }
+    struct Daily: Decodable {
+        let high: [Double?]
+        let low: [Double?]
+        enum CodingKeys: String, CodingKey {
+            case high = "temperature_2m_max"
+            case low = "temperature_2m_min"
         }
     }
     struct Hour: Identifiable {
@@ -181,10 +218,35 @@ struct ForecastResponse: Decodable {
     }
     let current: Reading
     let hourly: Hourly
+    let daily: Daily?
+
     var hours: [Hour] {
-        zip(hourly.time, zip(hourly.temperature, hourly.code)).map { time, details in
-            Hour(time: time, reading: Reading(temperature: details.0, code: details.1))
+        let count = min(hourly.time.count, hourly.temperature.count, hourly.code.count)
+        return (0..<count).compactMap { place in
+            func value<Value>(_ list: [Value?]?) -> Value? { list.flatMap { $0.indices.contains(place) ? $0[place] : nil } }
+            guard let temperature = hourly.temperature[place], let code = hourly.code[place] else { return nil }
+            return Hour(time: hourly.time[place], reading: Reading(temperature: temperature, code: code,
+                                                                   day: value(hourly.day), rain: value(hourly.rain)))
         }
+    }
+
+    // The highest and lowest of the day, and how it feels outside.
+    var summary: String {
+        var parts: [String] = []
+        if let high = daily?.high.first ?? nil, let low = daily?.low.first ?? nil {
+            parts.append("H:" + Self.degrees(high) + "  L:" + Self.degrees(low))
+        }
+        if let feels = current.feels { parts.append("Feels " + Self.degrees(feels)) }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    // In the unit the person chose for their Mac, such as 23° or 74°.
+    static func degrees(_ celsius: Double, locale: Locale = .current) -> String {
+        let number = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0))
+        let text = Measurement(value: celsius, unit: UnitTemperature.celsius)
+            .formatted(.measurement(width: .narrow, usage: .weather, hidesScaleName: true, numberFormatStyle: number).locale(locale))
+        // Just below zero is still zero, without a minus.
+        return text.filter(\.isNumber) == "0" ? "0°" : text
     }
 }
 
@@ -193,19 +255,25 @@ final class IslandForecast: NSObject, ObservableObject, @preconcurrency CLLocati
     @Published var forecast: ForecastResponse?
     @Published var message: String?
     @Published var loading = false
+    @Published private(set) var denied = false
     private let manager = CLLocationManager()
     private var waitingForPermission = false
     private var requestedLocation = false
     private var fetchedAt = Date.distantPast
 
+    // Opening the page is enough once the location was allowed.
     func refreshIfStale() {
-        guard forecast != nil, !loading, Date().timeIntervalSince(fetchedAt) > 900 else { return }
+        let age = Date().timeIntervalSince(fetchedAt)
+        guard !loading, age > 900, forecast != nil || manager.authorizationStatus == .authorizedAlways else { return }
+        // Weather from this morning is worse than none.
+        if age > 10_800 { forecast = nil }
         request()
     }
 
     func request() {
         guard !loading else { return }
         loading = true
+        denied = false
         message = nil
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
@@ -231,14 +299,15 @@ final class IslandForecast: NSObject, ObservableObject, @preconcurrency CLLocati
         default:
             waitingForPermission = false
             loading = false
-            message = "Location is unavailable. Check Location Services in System Settings."
+            denied = true
+            message = "Allow Location access in System Settings."
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         requestedLocation = false
         loading = false
-        message = "Could not find your approximate location."
+        message = "Location not found."
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -246,7 +315,7 @@ final class IslandForecast: NSObject, ObservableObject, @preconcurrency CLLocati
         requestedLocation = false
         guard let location = locations.last else {
             loading = false
-            message = "Could not find your approximate location."
+            message = "Location not found."
             return
         }
         Task {
@@ -259,9 +328,11 @@ final class IslandForecast: NSObject, ObservableObject, @preconcurrency CLLocati
             let longitude = (location.coordinate.longitude * 10).rounded() / 10
             request.queryItems = [
                 .init(name: "latitude", value: String(latitude)), .init(name: "longitude", value: String(longitude)),
-                .init(name: "current", value: "temperature_2m,weather_code"),
-                .init(name: "hourly", value: "temperature_2m,weather_code"),
-                .init(name: "forecast_hours", value: "7"), .init(name: "timeformat", value: "unixtime")
+                .init(name: "current", value: "temperature_2m,weather_code,apparent_temperature,is_day"),
+                .init(name: "hourly", value: "temperature_2m,weather_code,is_day,precipitation_probability"),
+                .init(name: "daily", value: "temperature_2m_max,temperature_2m_min"),
+                .init(name: "forecast_hours", value: "7"), .init(name: "forecast_days", value: "1"),
+                .init(name: "timezone", value: "auto"), .init(name: "timeformat", value: "unixtime")
             ]
             guard let url = request.url else { return }
             do {
@@ -270,82 +341,8 @@ final class IslandForecast: NSObject, ObservableObject, @preconcurrency CLLocati
                 forecast = try JSONDecoder().decode(ForecastResponse.self, from: data)
                 fetchedAt = Date()
             } catch {
-                message = "The forecast is unavailable right now."
+                message = "No forecast right now."
             }
         }
     }
-}
-
-struct IslandMirror: View {
-    @StoredViewState private var active = false
-    @StoredViewState private var requestingAccess = false
-    @StoredViewState private var message: String?
-
-    var body: some View {
-        VStack(spacing: 6) {
-            if active {
-                MirrorPreview(onFailure: { active = false; message = "The camera is unavailable." })
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                Button("Turn Off Camera") { active = false }.font(.system(size: 10))
-            } else {
-                Image(systemName: "camera.fill").font(.system(size: 19))
-                if let message { Text(message).font(.system(size: 10)).foregroundStyle(.secondary) }
-                Button("Turn On Camera") { requestingAccess = true }
-                .disabled(requestingAccess)
-                .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(.white.opacity(0.12), in: Capsule())
-            }
-        }
-        .task(id: requestingAccess) {
-            guard requestingAccess else { return }
-            defer { requestingAccess = false }
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
-            guard !Task.isCancelled else { return }
-            active = granted
-            message = granted ? nil : "Allow Camera access in System Settings."
-        }
-    }
-}
-
-private final class MirrorCameraView: NSView {
-    private let camera = AVCaptureSession()
-    private let queue = DispatchQueue(label: "io.github.ishu7w.Aftertone.mirror")
-    private lazy var preview = AVCaptureVideoPreviewLayer(session: camera)
-
-    init(onFailure: @escaping () -> Void) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        preview.videoGravity = .resizeAspectFill
-        layer?.addSublayer(preview)
-        let session = camera
-        queue.async { [weak self] in
-            guard self != nil, let device = AVCaptureDevice.default(for: .video),
-                  let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
-                DispatchQueue.main.async(execute: onFailure)
-                return
-            }
-            session.addInput(input)
-            session.startRunning()
-        }
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func layout() {
-        super.layout()
-        preview.frame = bounds
-        preview.setAffineTransform(CGAffineTransform(scaleX: -1, y: 1))
-    }
-
-    func stop() {
-        let session = camera
-        queue.async { if session.isRunning { session.stopRunning() } }
-    }
-}
-
-private struct MirrorPreview: NSViewRepresentable {
-    let onFailure: () -> Void
-    func makeNSView(context: Context) -> MirrorCameraView { MirrorCameraView(onFailure: onFailure) }
-    func updateNSView(_ view: MirrorCameraView, context: Context) {}
-    static func dismantleNSView(_ view: MirrorCameraView, coordinator: ()) { view.stop() }
 }

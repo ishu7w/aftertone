@@ -55,13 +55,16 @@ struct PlaybackBars: NSViewRepresentable {
             for (index, bar) in bars.enumerated() {
                 let height = bar.presentation()?.bounds.height ?? 7.5
                 bar.removeAllAnimations()
+                func glide(to end: Double) {
+                    let glide = CABasicAnimation(keyPath: "bounds.size.height")
+                    glide.fromValue = height
+                    glide.toValue = end
+                    glide.duration = 0.25
+                    glide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    bar.add(glide, forKey: "glide")
+                }
                 guard playing else {
-                    let settle = CABasicAnimation(keyPath: "bounds.size.height")
-                    settle.fromValue = height
-                    settle.toValue = 7.5
-                    settle.duration = 0.25
-                    settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    bar.add(settle, forKey: "wave")
+                    glide(to: 7.5)
                     continue
                 }
                 let wave = CAKeyframeAnimation(keyPath: "bounds.size.height")
@@ -70,6 +73,9 @@ struct PlaybackBars: NSViewRepresentable {
                     let lift: Double = (sin(turn + Double(index) * 1.9) + 1) / 2
                     return 4 + 10 * sqrt(lift)
                 }
+                // Each bar rises to its place in the wave before it starts to move with it.
+                glide(to: 4 + 10 * sqrt((sin(Double(index) * 1.9) + 1) / 2))
+                wave.beginTime = bar.convertTime(CACurrentMediaTime(), from: nil) + 0.25
                 wave.duration = 2 * .pi / Double(8 + index)
                 wave.repeatCount = .infinity
                 wave.preferredFrameRateRange = lowPower ? CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)

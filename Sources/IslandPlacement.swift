@@ -86,7 +86,11 @@ final class IslandPlacement: ObservableObject {
     @Published var announcement: String?
     // A notch hides the middle of the Island, so the song name moves below it.
     @Published var announcementBelow = false
+    // The width of the live lyrics, while a line is showing.
+    @Published var strip: CGFloat?
     @Published var page: IslandPage = .player
+    // Apart from the rest, so only the compact row redraws while two fingers move.
+    let swipe = SwipeAnswer()
     // Pages slide in the direction the user moves.
     private(set) var forward = true
     @Published var compactHeight: CGFloat = 29
