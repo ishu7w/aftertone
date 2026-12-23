@@ -123,8 +123,8 @@ final class SongHeader: NSView {
         self.play = MenuButton("play.fill", 17, press: play)
         self.forward = MenuButton("forward.fill", 13, press: forward)
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: 88))
-        for (label, top, font, color) in [(title, 7.0, NSFont.systemFont(ofSize: 13, weight: .semibold), NSColor.labelColor),
-                                          (artist, 24.0, NSFont.systemFont(ofSize: 12), NSColor.secondaryLabelColor)] {
+        for (label, top, font, color) in [(title, CGFloat(7), NSFont.systemFont(ofSize: 13, weight: .semibold), NSColor.labelColor),
+                                          (artist, CGFloat(24), NSFont.systemFont(ofSize: 12), NSColor.secondaryLabelColor)] {
             label.font = font
             label.textColor = color
             label.lineBreakMode = .byTruncatingTail

@@ -5,6 +5,8 @@ import CoreAudio
 private final class FakePlayer: NSObject {
     private let lock = NSRecursiveLock()
     private var values: [String: NSAppleEventDescriptor] = [:]
+    // Told, but not taken over yet.
+    private var arriving: [(name: String, value: NSAppleEventDescriptor?)] = []
     private var questions: [String] = []
     private var failures: [String: Int32] = [:]
     // Runs once, just before the named question is answered.
@@ -61,8 +63,13 @@ private final class FakePlayer: NSObject {
 
     // Like a real player, it needs a moment before it tells the new value.
     @objc private func change(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        let name = subject(event), value = event.paramDescriptor(forKeyword: Self.code("data"))
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { self.lock.withLock { self.values[name] = value } }
+        lock.withLock { arriving.append((subject(event), event.paramDescriptor(forKeyword: Self.code("data")))) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+            self.lock.withLock {
+                let next = self.arriving.removeFirst()
+                self.values[next.name] = next.value
+            }
+        }
     }
 
     @objc private func command(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
