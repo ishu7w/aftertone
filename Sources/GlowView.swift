@@ -93,8 +93,18 @@ final class GlowView: NSView {
         let start = figure.light.convertTime(now, from: nil) + delay
 
         let glow = CAKeyframeAnimation(keyPath: "opacity")
-        glow.values = [0, peak] + (1...8).map { peak * Float(exp(-Double($0) / 8 * 3.6)) } + [0]
-        glow.keyTimes = ([0, rise] + (1...8).map { rise + (length - rise) * Double($0) / 8 * 0.97 } + [length]).map { NSNumber(value: $0 / length) }
+        // Written step by step: older compilers give up on this as one expression.
+        var levels: [Float] = [0, peak]
+        var times: [Double] = [0, rise]
+        for step in 1...8 {
+            let part = Double(step) / 8
+            levels.append(peak * Float(exp(-part * 3.6)))
+            times.append(rise + (length - rise) * part * 0.97)
+        }
+        levels.append(0)
+        times.append(length)
+        glow.values = levels
+        glow.keyTimes = times.map { NSNumber(value: $0 / length) }
         glow.duration = length
         glow.beginTime = start
         // Flashes add to the light already there, so an early beat never cuts the last one off.
@@ -106,10 +116,19 @@ final class GlowView: NSView {
             turn(beat.kind, by: beat.drop ? 0.25 : 0.08, over: length, at: start)
         } else {
             let push = CGFloat(0.12 + 0.2 * beat.strength) * (beat.drop ? 1.5 : 1)
+            var pushes: [CGFloat] = [0, push]
+            var moments: [NSNumber] = [0, 0.05]
+            for step in 1...6 {
+                let part = Double(step) / 6
+                pushes.append(push * CGFloat(exp(-part * 3.4)))
+                moments.append(NSNumber(value: 0.05 + 0.93 * part))
+            }
+            pushes.append(0)
+            moments.append(1)
             for shape in figure.shapes {
                 let swell = CAKeyframeAnimation(keyPath: shape.axis)
-                swell.values = [0, push] + (1...6).map { push * exp(-Double($0) / 6 * 3.4) } + [0]
-                swell.keyTimes = ([0, 0.05] + (1...6).map { 0.05 + 0.93 * Double($0) / 6 } + [1]).map { NSNumber(value: $0) }
+                swell.values = pushes
+                swell.keyTimes = moments
                 swell.duration = length
                 swell.beginTime = start
                 swell.isAdditive = true

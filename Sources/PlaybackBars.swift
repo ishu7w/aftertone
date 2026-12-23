@@ -65,8 +65,10 @@ struct PlaybackBars: NSViewRepresentable {
                     continue
                 }
                 let wave = CAKeyframeAnimation(keyPath: "bounds.size.height")
-                wave.values = (0...24).map { step in
-                    4 + 10 * sqrt((sin(Double(step) / 24 * 2 * .pi + Double(index) * 1.9) + 1) / 2)
+                wave.values = (0...24).map { (step: Int) -> Double in
+                    let turn: Double = Double(step) / 24 * 2 * Double.pi
+                    let lift: Double = (sin(turn + Double(index) * 1.9) + 1) / 2
+                    return 4 + 10 * sqrt(lift)
                 }
                 wave.duration = 2 * .pi / Double(8 + index)
                 wave.repeatCount = .infinity
