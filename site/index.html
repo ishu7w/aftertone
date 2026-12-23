@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aftertone</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A music player for the top of your Mac's screen. Follow the lyrics as they are sung and light your display in the colors of the album cover. For Spotify and Apple Music.">
+<meta name="theme-color" content="#251a48">
+<meta property="og:title" content="Aftertone">
+<meta property="og:description" content="A music player for the top of your Mac's screen, for Spotify and Apple Music.">
+<meta property="og:image" content="share.jpg">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" class="sr" aria-hidden="true"><symbol id="sunny" viewBox="0 0 24 24"><circle class="fill" cx="12" cy="12" r="4.200"/><path d="M12 3v2.200M12 18.800V21M3 12h2.200M18.800 12H21M5.600 5.600l1.600 1.600M16.800 16.800l1.600 1.600M5.600 18.400l1.600-1.600M16.800 7.200l1.600-1.600"/></symbol></svg>
+<a class="skip" href="#island">Skip to the content</a>
+<canvas id="world" aria-hidden="true"></canvas>
+<canvas id="words" aria-hidden="true"></canvas>
+
+<header id="bar">
+  <a class="mark" href="#top" aria-label="Aftertone, back to the top"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12.6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M9.6 14v4M12.8 11.6v8.8M16 8.6v14.8M19.2 12.4v7.2M22.4 14.2v3.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg></a>
+  <nav aria-label="Sections"><a href="#island">Island</a><a href="#lyrics">Lyrics</a><a href="#glow">Beat Glow</a><a href="#desktop">Desktop</a><a href="#bside">B-side</a></nav>
+  <span id="clock" aria-hidden="true">6:12 PM</span>
+  <a class="get" href="download/Aftertone-0.5.0.zip" download>Download</a>
+</header>
+
+<div id="air">
+  <section id="isle" aria-label="Music player for this page">
+    <svg class="plate" viewBox="0 0 768 480" aria-hidden="true"><path/></svg>
+    <button class="tap" type="button" aria-expanded="false" aria-controls="player"><span class="sr">Open the player</span></button>
+    <div class="disc" aria-hidden="true"><i></i><canvas width="240" height="240"></canvas></div>
+    <div class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="name" aria-hidden="true">Late Light · Violet Station</div>
+    <div id="player" inert>
+      <div class="row head"><span class="tabs" aria-hidden="true"><i></i><i></i><i></i><i></i></span><button type="button" data-do="lyrics" aria-label="Show the lyrics"><svg viewBox="0 0 24 24"><path d="M10 4H4v6M4 4l7 7M14 20h6v-6M20 20l-7-7"/></svg></button><button type="button" data-do="close" aria-label="Close the player"><svg viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></svg></button></div>
+      <div class="row song"><strong>Late Light</strong><span>Violet Station</span></div>
+      <div class="row seek"><input type="range" id="seek" min="0" max="64" step="0.1" value="0" aria-label="Position in the song"><time id="past">0:00</time><time id="left">−1:04</time></div>
+      <div class="row keys">
+        <button type="button" data-do="random" aria-label="Jump to a random line"><svg viewBox="0 0 24 24"><path d="M3 7h3.6c1.6 0 2.6.8 3.5 2.2l3.8 5.6c.9 1.4 1.9 2.2 3.5 2.2H21M3 17h3.6c1.6 0 2.6-.8 3.5-2.2M13.9 9.2c.9-1.4 1.9-2.2 3.5-2.2H21M18.3 4.3L21 7l-2.7 2.7M18.3 14.3L21 17l-2.7 2.7"/></svg></button>
+        <button type="button" data-do="back" aria-label="Start again"><svg viewBox="0 0 24 24" class="solid"><path d="M11.4 6.2v11.6L2.6 12zM21 6.2v11.6L12.2 12z"/></svg></button>
+        <button type="button" data-do="toggle" class="main" aria-label="Play"><svg viewBox="0 0 24 24" class="solid"><path class="p" d="M8 5.2v13.6L19 12z"/><path class="s" d="M7 5.2h3.7v13.6H7zM13.3 5.2H17v13.6h-3.7z"/></svg></button>
+        <button type="button" data-do="next" aria-label="Next part"><svg viewBox="0 0 24 24" class="solid"><path d="M12.6 6.2v11.6L21.4 12zM3 6.2v11.6L11.8 12z"/></svg></button>
+        <button type="button" data-do="loop" aria-pressed="true" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M4 11V9.5C4 8.1 5.1 7 6.5 7H19M16.3 4.3L19 7l-2.7 2.7M20 13v1.5c0 1.4-1.1 2.5-2.5 2.5H5M7.7 14.3L5 17l2.7 2.7"/></svg></button>
+      </div>
+      <div class="row loud"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5z"/></svg><input type="range" id="volume" min="0" max="1" step="0.01" value="0.8" aria-label="Volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M2 9.5v5h3.2L10 18.5v-13L5.2 9.5z"/><path d="M13.3 9.3c1.4 1.5 1.4 3.9 0 5.4M16 6.8c2.8 2.9 2.8 7.5 0 10.4M18.7 4.4c4.2 4.2 4.2 11 0 15.2"/></svg></div>
+    </div>
+  </section>
+</div>
+
+<main>
+<section id="top" class="act">
+  <div class="stage">
+    <h1 id="title">Aftertone</h1>
+    <div class="intro">
+      <p>A music player for the top of your Mac’s screen. It shows the words as they are sung and lights your display in the colors of the album cover.</p>
+      <div class="do"><a class="button" href="download/Aftertone-0.5.0.zip" download>Download for Mac</a><button class="button plain" type="button" data-play><i class="tri"></i><span>Play the song</span></button></div>
+      <small>For Spotify and Apple Music. macOS 14 or later.</small>
+    </div>
+  </div>
+</section>
+
+<section id="island" class="act">
+  <div class="stage">
+    <div class="copy">
+      <h2 data-wide><span>It lives</span><span>in the notch.</span></h2>
+      <ol class="parts"><li>That black shape at the top of the page is the one you get on your Mac. Point at it and it opens.</li><li>A new song says its name for three seconds, then steps aside.</li><li>Drag to any moment.</li><li>Skip, shuffle and repeat without opening Spotify or Music.</li><li>Set the volume, or send the sound to other speakers.</li><li>No notch? It floats instead.</li></ol>
+    </div>
+  </div>
+</section>
+
+<section id="lyrics" class="act">
+  <div class="stage">
+    <h2 class="mid" data-wide><span>Words arrive</span><span>as they are sung.</span></h2>
+    <div class="styles">
+      <p id="about" aria-live="polite">Each line lights up from left to right, under the voice.</p>
+      <div class="pick" role="group" aria-label="Lyric style"><button type="button">Lines</button><button type="button">Big Words</button><button type="button">Lens</button><button type="button">Stars</button><button type="button">Terminal</button></div>
+    </div>
+    <button class="button plain hear" type="button" data-play><i class="tri"></i><span>Hear it</span></button>
+  </div>
+</section>
+
+<section id="glow" class="act">
+  <div class="stage">
+    <div class="off">
+      <h2 data-wide><span>Lights off.</span></h2>
+      <button id="switch" type="button" role="switch" aria-checked="true" aria-label="Lights"><span><i></i></span></button>
+    </div>
+    <div class="on">
+      <h3><span>Now the music</span><span>lights the room.</span></h3>
+      <p>Beat Glow listens for the kick and the snare. Each one gets its own color from the album cover, around the edge of your display.</p>
+      <div class="pick screens" role="group" aria-label="Where the light appears"><button type="button"><i class="rim"></i>Rim</button><button type="button"><i class="edges"></i>Edges</button><button type="button"><i class="corners"></i>Corners</button><button type="button"><i class="sides"></i>Sides</button></div>
+      <small>Never more than three bright flashes a second, and softer when Reduce Motion is on.</small>
+    </div>
+  </div>
+</section>
+
+<section id="desktop" class="act">
+  <div class="stage">
+    <div class="hand" aria-hidden="true"></div>
+    <div class="say">
+      <div><h2 data-wide><span>A record</span><span>behind your</span><span>windows.</span></h2><p>It turns while the song plays. On this page you can turn it yourself: drag it, and the music follows your hand.</p></div>
+      <div><h2 data-wide><span>Or the cover,</span><span>as light.</span></h2><p>The album art becomes slow color across the whole desktop.</p></div>
+      <div><h2 data-wide><span>Or the</span><span>sleeve.</span></h2><p>With the record half out, the way you would leave it on a shelf.</p></div>
+    </div>
+    <div class="space" aria-hidden="true"><div id="sleeve"><canvas width="1024" height="1024"></canvas></div></div>
+  </div>
+</section>
+
+<section id="bside" class="act">
+  <div class="stage">
+    <div class="hand" aria-hidden="true"></div>
+    <h2 class="mid over" data-wide><span>The B-side</span></h2>
+    <div class="arcs"></div>
+
+    <div class="track" data-arc="Your own lyrics">
+      <h3 class="sr">Your own lyrics</h3>
+      <p>Drop a timed .lrc file on Aftertone and it follows the song. If the words come late, move them.</p>
+      <input class="sr" id="shift" type="range" min="-1" max="1" step="0.05" value="0" aria-label="Move the words, in seconds"><canvas id="strip"></canvas>
+      <small><b id="shiftOut">In time with the voice</b> · drag the words</small>
+    </div>
+
+    <div class="track" data-arc="Shape the sound">
+      <h3 class="sr">Shape the sound</h3>
+      <p>Five bands, for Apple Music and for Spotify, where it is still an experiment. Move one while the song plays.</p>
+      <div class="bands"><input class="sr" type="range" min="-12" max="12" value="0" aria-label="Sub"><input class="sr" type="range" min="-12" max="12" value="0" aria-label="Low"><input class="sr" type="range" min="-12" max="12" value="0" aria-label="Mid"><input class="sr" type="range" min="-12" max="12" value="0" aria-label="Presence"><input class="sr" type="range" min="-12" max="12" value="0" aria-label="Air"><canvas id="eq"></canvas></div>
+      <div class="pick sets" role="group" aria-label="Presets"><button type="button">Flat</button><button type="button">Bass</button><button type="button">Vocal</button><button type="button">Bright</button><button type="button">Warm</button></div>
+    </div>
+
+    <div class="track" data-arc="Five more pages">
+      <h3 class="sr">Five more pages</h3>
+      <p class="slim">The Island holds more than the player. Turn on the pages you use.</p>
+      <div class="plate3">
+        <div class="pane weather"><div class="now3"><svg viewBox="0 0 24 24"><path class="fill" d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></svg><b>18°</b><span>Clear night</span></div><ol><li>5 AM<svg viewBox="0 0 24 24"><path class="fill" d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1z"/></svg>17°</li><li>6 AM<svg viewBox="0 0 24 24"><path d="M3 19h18M7 15a5 5 0 0 1 10 0M12 4v4M9.8 6L12 3.8 14.2 6M4.5 10.5l1.4 1.2M19.5 10.5l-1.4 1.2"/></svg>17°</li><li>7 AM<svg viewBox="0 0 24 24"><use href="#sunny"/></svg>19°</li><li>8 AM<svg viewBox="0 0 24 24"><use href="#sunny"/></svg>21°</li><li>9 AM<svg viewBox="0 0 24 24"><path class="fill" d="M7.5 19h9.2a4 4 0 0 0 .5-8A5.6 5.6 0 0 0 6.5 9.9 4.6 4.6 0 0 0 7.5 19z"/></svg>22°</li><li>10 AM<svg viewBox="0 0 24 24"><use href="#sunny"/></svg>24°</li></ol></div>
+        <div class="pane timer"><b id="left3">5:00</b><div class="chips"><button type="button" data-min="1">1 min</button><button type="button" data-min="5">5 min</button><button type="button" data-min="10">10 min</button><button type="button" id="stop3" hidden>Cancel</button></div></div>
+        <div class="pane note"><textarea aria-label="Note" spellcheck="false">Second verse needs a quieter drum.
+Leave the light on for the cat.</textarea></div>
+        <div class="pane days"><ul><li><span>Soundcheck</span><time>4:30 PM</time></li><li><span>Doors open</span><time>7:00 PM</time></li><li><span>Late Light, played live</span><time>9:00 PM</time></li></ul></div>
+        <div class="pane mirror"><svg viewBox="0 0 400 250" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#33225c"/><stop offset=".55" stop-color="#a65a86"/><stop offset="1" stop-color="#f2a07a"/></linearGradient></defs><path fill="url(#dusk)" d="M0 0h400v250H0z"/><circle cx="292" cy="92" r="42" fill="#fbe7b6"/><path fill="#7c3d5b" d="M0 196c60-40 98-16 150-44s96 8 150-12 70 4 100-8v118H0z"/><path fill="#2b1a2f" d="M96 250c4-46 34-64 74-70 6-1 9-6 8-14-17-11-27-31-27-55 0-38 22-62 52-62s52 24 52 62c0 24-10 44-27 55-1 8 2 13 8 14 40 6 70 24 74 70z"/><path fill="none" stroke="#f0775f" stroke-width="9" stroke-linecap="round" d="M148 108c0-44 24-70 55-70s55 26 55 70"/><rect x="136" y="98" width="24" height="42" rx="12" fill="#f0775f"/><rect x="246" y="98" width="24" height="42" rx="12" fill="#f0775f"/></svg></div>
+      </div>
+      <div class="pick pagepick" role="group" aria-label="Pages of the Island"><button type="button">Weather</button><button type="button">Timer</button><button type="button">Note</button><button type="button">Calendar</button><button type="button">Mirror</button></div>
+    </div>
+
+    <div class="track" data-arc="From any app">
+      <h3 class="sr">From any app</h3>
+      <p>Play, pause and skip while you do something else. These keys work on this page too.</p>
+      <div class="caps"><kbd><i>⌃</i>control</kbd><kbd><i>⌥</i>option</kbd><kbd><i>⌘</i>command</kbd><button type="button" data-do="back" data-key="ArrowLeft" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M15 5l-8 7 8 7z"/></svg></button><button type="button" data-do="toggle" data-key="Space" aria-label="Play or pause"></button><button type="button" data-do="next" data-key="ArrowRight" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M9 5l8 7-8 7z"/></svg></button></div>
+    </div>
+
+    <div class="track" data-arc="Light on power">
+      <h3 class="sr">Light on power</h3>
+      <p>The Stars lyrics took 25% of one processor core. In our test of this version they take under 1%.</p>
+      <div class="power"><div class="well"><i class="ball"></i><svg class="spark" viewBox="-20 -20 40 40" aria-hidden="true"><path d="M0-19C1.6-4 4-1.600 19 0 4 1.600 1.600 4 0 19-1.600 4-4 1.600-19 0-4-1.600-1.600-4 0-19z"/></svg></div><b id="num5" aria-hidden="true">25%</b></div>
+      <small>Low Power Mode slows the animations further.</small>
+    </div>
+
+    <div class="track" data-arc="Private">
+      <h3 class="sr">Private</h3>
+      <p>No account and no analytics. Your settings and notes stay on your Mac. Finding lyrics online is up to you.</p>
+      <div class="net"><button id="net" type="button" role="switch" aria-checked="false"><i></i>Find lyrics online</button><dl class="facts"><div><dd>Late Light</dd><dt>title</dt></div><div><dd>Violet Station</dd><dt>artist</dt></div><div><dd>After Hours</dd><dt>album</dt></div><div><dd>1:04</dd><dt>length</dt></div></dl></div>
+      <small id="netSays">Off. Nothing about your song is sent.</small>
+    </div>
+  </div>
+</section>
+
+<section id="end" class="act">
+  <div class="stage">
+    <div class="last">
+      <h2 data-wide><span>Music leaves</span><span>a light on.</span></h2>
+      <div class="do"><a class="button" href="download/Aftertone-0.5.0.zip" download>Download for Mac</a></div>
+      <small>Version 0.5.0. Free. macOS 14 or later.</small>
+    </div>
+    <footer>
+      <details name="more"><summary>Opening it the first time</summary><p>Unzip it and move Aftertone to Applications. Apple has not notarized this version, so macOS stops it once. Open System Settings, then Privacy &amp; Security, and choose Open Anyway.</p></details>
+      <details name="more"><summary>What it needs</summary><p>macOS 14 or later. Beat Glow needs macOS 14.2 and your permission to hear the Mac’s sound. Built for Apple silicon and Intel, tested on Apple silicon so far. Your styles and layout can be saved as a file for another Mac.</p></details>
+      <details name="more"><summary>About the song</summary><p>“Late Light” and Violet Station do not exist outside this page. The music and the cover were made for Aftertone. Nothing here is loaded from other sites, and nobody is counted.</p></details>
+      <p>Aftertone is an independent project under the MIT license. Spotify and Apple Music are trademarks of their owners.</p>
+      <a href="#top">Back to sunset</a>
+    </footer>
+  </div>
+</section>
+</main>
+
+<script src="js/cover.js"></script>
+<script src="js/timeline.js"></script>
+<script src="js/words.js"></script>
+<script src="js/world.js"></script>
+<script src="js/song.js"></script>
+<script src="js/wave.js"></script>
+<script src="js/bside.js"></script>
+<script src="js/site.js"></script>
+</body>
+</html>
