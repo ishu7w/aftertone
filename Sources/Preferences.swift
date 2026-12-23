@@ -21,10 +21,11 @@ enum Preferences {
         "glowThickness": 0...1, "glowBrightness": 0...1, "islandWidth": 0...1
     ]
     static let switches = ["islandEnabled", "islandCollapseOnExit", "islandTimer", "islandNotes", "islandWeather",
-                           "islandCalendar", "islandMirror", "islandSongName", "lockRecord", "lyricsCover", "headphonesEnabled", "lowPower"]
+                           "islandCalendar", "islandMirror", "islandSongName", "islandLyrics", "islandSwipe",
+                           "lockRecord", "lyricsCover", "headphonesEnabled", "lowPower"]
     // Migrate private and device-specific state locally. Never include it in portable files.
     static let local = ["islandMemo", "lyricsEnabled", "browserEnabled", "lockEnabled", "lyricsLocked", "glowOnLock",
-                        "lockEffectsAwake", "lockSound", "unlockSound", "desktopEnabled", "lyricsDesktop", "lyricsAwake",
+                        "lockEffectsAwake", "lockSound", "unlockSound", "desktopShown", "lyricsDesktop", "lyricsAwake",
                         "soundEnabled", "spotifyEQEnabled", "glowEnabled", "keysEnabled", "keyBuddy",
                         "needleEQRestorePreset", "needleEQRestoreEnabled", "needleEQRestorePending"] + (0..<5).map { "eqBand\($0)" }
 
@@ -61,7 +62,7 @@ enum Preferences {
                 levels[key] = defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key)
             }
             flags = Dictionary(uniqueKeysWithValues: switches.map { key in
-                (key, defaults.object(forKey: key) == nil ? ["islandCollapseOnExit", "islandSongName"].contains(key) : defaults.bool(forKey: key))
+                (key, defaults.object(forKey: key) == nil ? ["islandCollapseOnExit", "islandSongName", "islandLyrics", "islandSwipe"].contains(key) : defaults.bool(forKey: key))
             })
         }
 

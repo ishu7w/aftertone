@@ -84,6 +84,7 @@ struct BeatAnalyzer {
     private var usual: Float = 0
     private var loudest: Float = 0
     private static let hop = 256
+    private static let silence: Float = 0.004
     private static var bassDetector: OnsetDetector { OnsetDetector(ratio: 1.4, floor: 0.016, gate: 0.34) }
     private static var crackDetector: OnsetDetector { OnsetDetector(ratio: 1.42, floor: 0.012, gate: 0.6) }
     private static var fullDetector: OnsetDetector { OnsetDetector(ratio: 1.48, floor: 0.016, gate: 0.4) }
@@ -95,6 +96,8 @@ struct BeatAnalyzer {
         midSmoothing = smoothing(2400)
         highSmoothing = smoothing(7000)
     }
+
+    var hears: Bool { recent >= Self.silence }
 
     mutating func process(_ samples: UnsafePointer<Float>, frames: Int, channels: Int, at time: Double) -> Reading {
         var reading = Reading()
@@ -170,8 +173,29 @@ struct BeatAnalyzer {
         }
         if time - lastLevel >= 0.24 {
             lastLevel = time
-            reading.level = recent < 0.004 ? 0 : min(1, recent / max(loudest, 0.02))
+            reading.level = hears ? min(1, recent / max(loudest, 0.02)) : 0
         }
+    }
+}
+
+// Some apps keep the speakers open for hours without playing anything.
+struct SilentSpell {
+    private var began: Double?
+    private(set) var long = false
+
+    // Tells when a long silence begins, with true, and when it ends, with false.
+    mutating func hear(_ sound: Bool, at time: Double) -> Bool? {
+        if sound {
+            began = nil
+            guard long else { return nil }
+            long = false
+            return false
+        }
+        let start = began ?? time
+        began = start
+        guard !long, time - start >= 10 else { return nil }
+        long = true
+        return true
     }
 }
 
@@ -202,10 +226,12 @@ struct FlashLimiter {
 
     mutating func limit(_ peak: Float, at time: Double) -> Float {
         guard peak > Self.soft else { return peak }
-        flashes.removeAll { time - $0 >= 1 || $0 > time + 1 }
-        // A kick and a snare together are one flash.
-        if let last = flashes.last, abs(time - last) < 0.045 { return peak }
-        guard flashes.count < 3 else { return Self.soft }
+        // A flash can be planned ahead, so everything around its moment counts and not only what came before.
+        flashes.removeAll { abs(time - $0) > 4 }
+        let near = flashes.filter { abs(time - $0) < 1 }
+        // A kick and a snare together are one flash, and so is one beat on two displays.
+        if near.contains(where: { abs(time - $0) < 0.045 }) { return peak }
+        guard near.count < 3 else { return Self.soft }
         flashes.append(time)
         return peak
     }

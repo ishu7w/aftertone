@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @MainActor
-func checkInterface() throws {
+func checkInterface() async throws {
     let old = "local.aftertone.test." + UUID().uuidString
     let new = "local.aftertone.test." + UUID().uuidString
     let defaults = UserDefaults(suiteName: new)!
@@ -48,6 +48,21 @@ func checkInterface() throws {
         preconditionFailure("Untimed lyrics replaced a valid import")
     } catch CocoaError.fileReadCorruptFile {}
     precondition(store.read("test")?.first?.text == "New import" && store.read("other") == nil)
+    // Lyrics found online are saved apart from imports, and the ones not played for longest make room.
+    let caches = LyricStore(support: folder, caches: folder.appendingPathComponent("Caches"))
+    let found = [LyricLine(time: 1.5, text: "Found online", id: 0, wordOffsets: [0, 0.4]), LyricLine(time: 4, text: "", id: 1)]
+    precondition(caches.saved("online") == nil)
+    caches.keep(found, for: "online")
+    precondition(caches.saved("online") == found && caches.read("online") == nil && caches.read("test") != nil)
+    for index in 0..<12 {
+        caches.keep(found, for: "song \(index)", limit: 10)
+        let name = try FileManager.default.contentsOfDirectory(at: caches.caches.appendingPathComponent("Aftertone/Lyrics"), includingPropertiesForKeys: nil)
+        precondition(name.count <= 10)
+        try await Task.sleep(for: .milliseconds(3))
+    }
+    precondition(caches.saved("online") == nil && caches.saved("song 11") == found)
+    caches.forget()
+    precondition(caches.saved("song 11") == nil && caches.read("test") != nil)
     try FileManager.default.removeItem(at: folder)
 
     _ = NSApplication.shared
@@ -56,13 +71,14 @@ func checkInterface() throws {
     let media = MediaModel()
     let timer = IslandTimer()
     let surface = IslandSurface(media: media, placement: placement, system: nil, resize: {},
-                                desktop: {}, lyrics: {}, timer: timer)
+                                lyrics: {}, timer: timer)
     let host = NSHostingView(rootView: surface)
     for expanded in [false, true, false, true] {
         placement.setExpanded(expanded, reduceMotion: true)
         host.frame = NSRect(x: 0, y: 0, width: expanded ? 358 : 184, height: expanded ? 214 : 29)
         host.layoutSubtreeIfNeeded()
-        precondition(host.fittingSize.height >= (expanded ? 200 : 29))
+        // The open page follows its window, so it never asks for more room than it gets while the Island grows.
+        precondition(expanded ? host.fittingSize.height <= 214 : host.fittingSize.height == 29)
     }
     placement.move(by: 1)
     precondition(placement.page == .timer)
@@ -72,5 +88,18 @@ func checkInterface() throws {
     precondition(timer.end == nil && !timer.finished)
     placement.move(by: -1)
     precondition(placement.page == .player)
-    print("Preference migration, safe settings transfer, Island layout, navigation and timer checks passed.")
+    // Text fields and windows get their usual shortcuts, even though the app shows no menus.
+    let delegate = AftertoneDelegate()
+    let menu = delegate.makeMenu()
+    let keys = menu.items.flatMap { $0.submenu?.items ?? [] }.map { $0.keyEquivalent }
+    precondition(keys == [",", "q", "z", "Z", "x", "c", "v", "a", "w"])
+    var closed = 0
+    let panel = OverlayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    let close = menu.items.last!.submenu!.items[0]
+    precondition(!panel.validateUserInterfaceItem(close))
+    panel.dismiss = { closed += 1 }
+    precondition(panel.validateUserInterfaceItem(close))
+    panel.performClose(nil)
+    precondition(closed == 1)
+    print("Preference migration, saved lyrics, shortcuts, safe settings transfer, Island layout, navigation and timer checks passed.")
 }

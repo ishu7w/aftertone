@@ -11,12 +11,20 @@ struct PlaybackSnapshot: Sendable {
     let artworkURL: URL?
     let artworkData: Data?
     var sampleTime: Double
+    var readings = 1
+
+    var hasCover: Bool { artworkURL != nil || artworkData != nil }
+    // A player can name a song a moment before it knows the cover or the length. A few more readings ask again.
+    var settled: Bool { readings >= 4 || hasCover && track.duration > 0 }
 }
 
 actor PlaybackClient {
     private typealias Descriptor = NSAppleEventDescriptor
     private var snapshots: [PlaybackTarget: PlaybackSnapshot] = [:]
     private var previousSource: MediaSource?
+    // Asking macOS for permission takes longer than reading the player, so it is asked again only after a failed reading.
+    private var allowed: Set<PlaybackTarget> = []
+    private var misses: [PlaybackTarget: Int] = [:]
 
     func requestPermission(for targets: [PlaybackTarget]) {
         for target in targets {
@@ -38,6 +46,8 @@ actor PlaybackClient {
     func sample(_ targets: [PlaybackTarget], options: Bool = false)
         -> (snapshot: PlaybackSnapshot?, access: PlayerAccess?, browserMessage: String, options: PlayerOptions?) {
         snapshots = snapshots.filter { targets.contains($0.key) }
+        misses = misses.filter { targets.contains($0.key) }
+        allowed.formIntersection(targets)
         let ordered = targets.sorted { $0.source == previousSource && $1.source != previousSource }
         var found: [PlaybackSnapshot] = []
         var blocked: [(source: MediaSource, status: OSStatus)] = []
@@ -46,7 +56,7 @@ actor PlaybackClient {
 
         for target in ordered {
             let address = Descriptor(processIdentifier: target.pid)
-            let permission = permission(for: target, prompt: false)
+            let permission = allowed.contains(target) ? noErr : permission(for: target, prompt: false)
             guard permission == noErr else {
                 if target.source.isBrowser {
                     if !browserAvailable { browserMessage = "Connect \(target.source.rawValue) to allow browser video controls." }
@@ -55,6 +65,7 @@ actor PlaybackClient {
                 }
                 continue
             }
+            allowed.insert(target)
             if target.source.isBrowser {
                 do {
                     let video = try readBrowser(target, address)
@@ -62,12 +73,21 @@ actor PlaybackClient {
                     browserAvailable = true
                     browserMessage = video == nil ? "Play a video in the selected tab." : "\(target.source.rawValue) video connected."
                 } catch {
+                    allowed.remove(target)
                     if !browserAvailable {
                         browserMessage = "Enable Allow JavaScript from Apple Events in \(target.source.rawValue) and select a video tab."
                     }
                 }
-            } else if !found.contains(where: { $0.track.isPlaying }), let snapshot = try? read(target, address) {
-                found.append(snapshot)
+            } else if !found.contains(where: { $0.track.isPlaying }) {
+                do {
+                    if let snapshot = try read(target, address) { found.append(snapshot) }
+                    misses[target] = nil
+                } catch {
+                    allowed.remove(target)
+                    // A busy player still has its song. After three missing answers in a row it counts as gone.
+                    misses[target, default: 0] += 1
+                    if (error as NSError).code == errAETimeout, misses[target, default: 0] <= 3, let last = snapshots[target] { found.append(last) }
+                }
             }
         }
         let selected = found.first(where: { $0.track.isPlaying }) ?? found.first
@@ -176,7 +196,8 @@ actor PlaybackClient {
         return (target.source.rawValue + ":" + identifier, trackTitle)
     }
 
-    private func read(_ target: PlaybackTarget, _ address: Descriptor) throws -> PlaybackSnapshot? {
+    private func read(_ target: PlaybackTarget, _ address: Descriptor, again: Int = 0) throws -> PlaybackSnapshot? {
+        guard again < 3 else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errAETimeout)) }
         let state = try get(property("pPlS"), from: address).enumCodeValue
         guard state == code("kPSP") || state == code("kPSp") else {
             snapshots.removeValue(forKey: target)
@@ -190,7 +211,8 @@ actor PlaybackClient {
         let position = playbackPosition.isFinite ? max(0, playbackPosition) : 0
         // The player read its position partway through the round trip, not when the reply arrived.
         let sampleTime = (asked + ProcessInfo.processInfo.systemUptime) / 2
-        if var cached = snapshots[target], cached.track.id == id {
+        let known = snapshots[target].flatMap { $0.track.id == id ? $0 : nil }
+        if var cached = known, cached.settled {
             let old = cached.track
             cached.track = MediaTrack(id: id, title: old.title, artist: old.artist, album: old.album,
                                       duration: old.duration, position: position, isPlaying: playing, source: target.source)
@@ -220,7 +242,10 @@ actor PlaybackClient {
             let firstArtwork = specifier("cArt", form: "indx", key: Descriptor(int32: 1), container: current)
             artworkData = try? get(property("pRaw", of: firstArtwork), from: address).data
         }
-        let snapshot = PlaybackSnapshot(track: track, artworkURL: artworkURL, artworkData: artworkData, sampleTime: sampleTime)
+        // The song can change while its details are read. A mix of two songs would save the wrong cover and lyrics.
+        guard try currentTrackIdentity(target, address)?.id == id else { return try read(target, address, again: again + 1) }
+        let snapshot = PlaybackSnapshot(track: track, artworkURL: artworkURL, artworkData: artworkData, sampleTime: sampleTime,
+                                        readings: (known?.readings ?? 0) + 1)
         snapshots[target] = snapshot
         return snapshot
     }

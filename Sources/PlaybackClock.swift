@@ -40,6 +40,10 @@ struct PlaybackClock {
 
 // Online lyrics are often early or late by a fixed amount, so a correction belongs to one song.
 enum SongTiming {
+    static func label(_ seconds: Double) -> String {
+        seconds.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false))) + " s"
+    }
+
     static let key = "lyricsSongTiming"
     static let range = -5.0...5.0
 

@@ -1,7 +1,4 @@
 import AppKit
-import AVFoundation
-import CoreLocation
-import EventKit
 import SwiftUI
 
 struct IslandSurface: View {
@@ -9,7 +6,6 @@ struct IslandSurface: View {
     @ObservedObject var placement: IslandPlacement
     let system: SystemFeatures?
     let resize: () -> Void
-    let desktop: () -> Void
     let lyrics: () -> Void
     @AppStorage("islandLook") private var look = "Black"
     @AppStorage("islandShape") private var shape = "Classic"
@@ -22,6 +18,8 @@ struct IslandSurface: View {
     @AppStorage("islandCalendar") private var calendarEnabled = false
     @AppStorage("islandMirror") private var mirrorEnabled = false
     @AppStorage("islandMemo") private var memo = ""
+    @AppStorage("lyricsOffset") private var lyricsOffset = 0.0
+    @ObservedObject private var power = PowerSaving.shared
     @ObservedObject var timer: IslandTimer
     @StateObject private var forecast = IslandForecast()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,95 +28,67 @@ struct IslandSurface: View {
     @StoredViewState private var outputError = false
     @StoredViewState private var closeTask: Task<Void, Never>?
 
+    @StoredViewState private var pointedPage: IslandPage?
     @StoredViewState private var meterTint = Color.white
     @StoredViewState private var risen = false
 
     var body: some View {
         let outline = IslandOutline(floating: shape == "Floating")
-        Group {
-            if placement.expanded {
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        pages
-                        Spacer(minLength: 0)
-                        Button(action: lyrics) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                            .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
-                            .accessibilityLabel("Open Lyrics").help("Open Lyrics")
-                        Button { expand(false) } label: { Image(systemName: "chevron.up") }
-                            .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
-                            .accessibilityLabel("Collapse Island").help("Collapse")
-                    }
-                    .frame(height: placement.compactHeight)
-                    .padding(.bottom, IslandPlacement.gap)
-                    .opacity(risen ? 1 : 0)
-                    .animation(.easeOut(duration: 0.25), value: risen)
-                    ZStack {
-                        Group {
-                            switch placement.page {
-                            case .player:
-                                if audioPicker, let system { outputPicker(system) } else { player }
-                            case .weather: IslandWeather(model: forecast)
-                            case .timer: timerPage
-                            case .notes: TextEditor(text: $memo)
-                                    .font(.system(size: 12))
-                                    .scrollContentBackground(.hidden)
-                                    .padding(4)
-                                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                                    .accessibilityLabel("Note")
-                            case .calendar: IslandCalendar()
-                            case .mirror: IslandMirror()
-                            }
-                        }
-                        .id(placement.page)
-                        .transition(reduceMotion ? .identity : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(x: placement.forward ? 26 : -26)),
-                            removal: .opacity.combined(with: .offset(x: placement.forward ? -26 : 26))))
-                    }
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: placement.page)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .padding(.horizontal, IslandPlacement.margin)
-                .padding(.bottom, IslandPlacement.bottom)
-                .frame(width: placement.expandedWidth, height: placement.expandedHeight)
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.14))))
-                .onAppear { risen = true }
-                .onDisappear { risen = false }
-            } else {
-                Button { expand(true) } label: {
+        ZStack(alignment: .top) {
+            // The size stays outside the page, so a leaving page still follows the window.
+            ZStack {
+                if placement.expanded {
                     VStack(spacing: 0) {
-                        HStack {
-                            if timerEnabled, timer.end != nil {
-                                Image(systemName: "timer")
-                                Spacer()
-                                TimelineView(.periodic(from: .now, by: 1)) { context in
-                                    Text(overlayTime(timer.remaining(at: context.date))).monospacedDigit()
-                                }
-                            } else if timerEnabled, timer.finished {
-                                Image(systemName: "timer")
-                                Spacer()
-                                Text("Timer Done").font(.system(size: 11, weight: .semibold))
-                            } else if media.track != nil {
-                                SpinningRecord(artwork: media.artwork, size: 18, label: 0.7,
-                                               turning: media.track?.isPlaying == true && !reduceMotion)
-                                Spacer()
-                                if let name = placement.announcement, !placement.announcementBelow {
-                                    songName(name)
-                                    Spacer()
-                                }
-                                HStack(spacing: 5) {
-                                    if let system { IslandAudioOutput(system: system, compact: true) }
-                                    IslandPlaybackBars(playing: media.track?.isPlaying == true, tint: meterTint)
-                                }
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.7))
-                            } else {
-                                Spacer()
-                            }
+                        HStack(spacing: 6) {
+                            pages
+                            Spacer(minLength: 0)
+                            Button(action: lyrics) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                                .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
+                                .accessibilityLabel("Open Lyrics").help("Open Lyrics")
+                            Button { expand(false) } label: { Image(systemName: "chevron.up") }
+                                .buttonStyle(IslandPress(size: 22, icon: 9.5, plate: 0.12))
+                                .accessibilityLabel("Collapse Island").help("Collapse")
                         }
                         .frame(height: placement.compactHeight)
-                        if let name = placement.announcement, placement.announcementBelow {
-                            songName(name).frame(height: 18)
+                        .padding(.bottom, IslandPlacement.gap)
+                        .opacity(risen ? 1 : 0)
+                        // The compact row leaves first.
+                        .animation(.easeOut(duration: 0.22).delay(0.08), value: risen)
+                        ZStack {
+                            Group {
+                                switch placement.page {
+                                case .player:
+                                    if audioPicker, let system { outputPicker(system) } else { player }
+                                case .weather: IslandWeather(model: forecast, shown: risen)
+                                case .timer: IslandTimerPage(timer: timer, tint: meterTint, shown: risen)
+                                case .notes: IslandNotes(memo: $memo, shown: risen)
+                                case .calendar: IslandCalendar(tint: meterTint, shown: risen)
+                                case .mirror: IslandMirror(shown: risen)
+                                }
+                            }
+                            .id(placement.page)
+                            .transition(reduceMotion ? .identity : AnyTransition(PageSlide(placement: placement)))
+                        }
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: placement.page)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .padding(.horizontal, IslandPlacement.margin)
+                    .padding(.bottom, IslandPlacement.bottom)
+                    .frame(width: placement.expandedWidth, height: placement.expandedHeight)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.easeOut(duration: 0.14))))
+                    .onAppear { risen = true }
+                    .onDisappear { risen = false }
+                }
+            }
+            .modifier(GrowsWithIsland(full: CGSize(width: placement.expandedWidth, height: placement.expandedHeight)))
+            if !placement.expanded {
+                Button { expand(true) } label: {
+                    VStack(spacing: 0) {
+                        compactRow
+                        .modifier(FollowsSwipe(answer: placement.swipe))
+                        .frame(height: placement.compactHeight)
+                        if placement.announcementBelow, placement.announcement != nil || placement.strip != nil {
+                            words
                         }
                     }
                     .padding(.horizontal, 12)
@@ -127,7 +97,8 @@ struct IslandSurface: View {
                 }
                 .accessibilityLabel(timerEnabled && timer.finished ? "Notch Island, timer done" : "Notch Island")
                 .accessibilityValue(placement.announcement ?? "")
-                .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1))))
+                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.1)),
+                                        removal: .opacity.animation(.easeOut(duration: 0.08))))
             }
         }
         .buttonStyle(.plain)
@@ -138,8 +109,9 @@ struct IslandSurface: View {
             } else if look == "Album" {
                 // The top stays black so the Island and the notch remain one shape.
                 outline.fill(.black)
-                    .overlay(outline.fill(LinearGradient(colors: [.clear, meterTint.opacity(0.4)], startPoint: UnitPoint(x: 0.5, y: 0.12), endPoint: .bottom)))
-                    .overlay(outline.strokeBorder(LinearGradient(colors: [.clear, meterTint.opacity(0.6)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    // Plain rectangles of color are cheap to blend from one cover to the next. Drawn shapes are not.
+                    .overlay(LinearGradient(colors: [.clear, meterTint.opacity(0.4)], startPoint: UnitPoint(x: 0.5, y: 0.12), endPoint: .bottom))
+                    .overlay(LinearGradient(colors: [.clear, meterTint.opacity(0.6)], startPoint: .top, endPoint: .bottom).mask(outline.strokeBorder(.white, lineWidth: 1)))
             } else {
                 outline.fill(.black)
             }
@@ -170,6 +142,12 @@ struct IslandSurface: View {
             }
         }
         .onChange(of: placement.page) { _, _ in audioPicker = false }
+        .onChange(of: timer.finished) { _, finished in
+            // The bell brings its page along, but never in the middle of a note.
+            guard finished, timerEnabled, placement.expanded, placement.page != .notes else { return }
+            placement.open(.timer, reduceMotion: reduceMotion)
+            resize()
+        }
         .onExitCommand {
             if audioPicker { audioPicker = false } else { expand(false) }
         }
@@ -180,8 +158,65 @@ struct IslandSurface: View {
         }
     }
 
-    private func songName(_ name: String) -> some View {
-        Text(name).font(Font(SongAnnouncer.font)).lineLimit(1).truncationMode(.tail).transition(.opacity)
+    // The record on one side of the notch, the time or the bars on the other.
+    private var compactRow: some View {
+        let timing = timerEnabled && (timer.active || timer.finished)
+        return HStack(spacing: 0) {
+            Group {
+                if media.track != nil {
+                    SpinningRecord(artwork: media.artwork, size: 18, label: 0.7,
+                                   turning: media.track?.isPlaying == true && !reduceMotion)
+                } else if timing {
+                    Image(systemName: "timer").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .modifier(MakesWay(side: \.back))
+            Spacer(minLength: 6)
+            if !placement.announcementBelow, placement.announcement != nil || placement.strip != nil {
+                words
+                Spacer(minLength: 6)
+            }
+            Group {
+                if timing {
+                    if timer.finished {
+                        TimerBell().foregroundStyle(meterTint)
+                    } else {
+                        TimerText(timer: timer).font(Font(IslandTimer.font)).foregroundStyle(meterTint.opacity(timer.paused == nil ? 1 : 0.5))
+                    }
+                } else if media.track != nil {
+                    HStack(spacing: 5) {
+                        if let system { IslandAudioOutput(system: system, compact: true) }
+                        IslandPlaybackBars(playing: media.track?.isPlaying == true, tint: meterTint)
+                    }
+                    .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .transition(.takingTurns)
+            .modifier(MakesWay(side: \.forward))
+        }
+        // Beside a notch the row stands in the middle between the notch and the edge.
+        .padding(.horizontal, placement.announcementBelow ? 3 : 0)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: timing)
+    }
+
+    // The song name for a moment, then the line being sung.
+    private var words: some View {
+        ZStack {
+            if let name = placement.announcement {
+                Text(name).font(Font(SongAnnouncer.font)).lineLimit(1).truncationMode(.tail).transition(.takingTurns)
+            } else if let width = placement.strip {
+                LyricStage(score: media.score, look: LyricLook(style: "Island", tint: NSColor(meterTint).inRGB,
+                                                               reduced: reduceMotion, lowPower: power.on),
+                           playing: media.track?.isPlaying == true, clock: media.clockRevision, offset: lyricsOffset + media.songTiming,
+                           restsWhenCovered: true) { media.position }
+                    .frame(width: width)
+                    .transition(.takingTurns)
+            }
+        }
+        .frame(height: 18)
+        // Below a notch the round corners need room.
+        .padding(.horizontal, placement.announcementBelow ? 12 : 0)
     }
 
     private func scheduleCollapse() {
@@ -202,69 +237,30 @@ struct IslandSurface: View {
     }
 
     private func outputPicker(_ system: SystemFeatures) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Audio Output").font(.system(size: 13, weight: .bold))
-                Spacer()
-                Button("Done") { audioPicker = false }
-                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(meterTint)
+        IslandOutputs(outputs: audioOutputs, failed: outputError, tint: meterTint, choose: { output in
+            if system.selectAudioOutput(output.id) {
+                audioPicker = false
+            } else {
+                outputError = true
+                audioOutputs = system.audioOutputs()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(audioOutputs) { output in
-                        Button {
-                            if system.selectAudioOutput(output.id) {
-                                audioPicker = false
-                            } else {
-                                outputError = true
-                                audioOutputs = system.audioOutputs()
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: "speaker.wave.2.fill").foregroundStyle(.white.opacity(0.6)).frame(width: 20)
-                                Text(output.name).lineLimit(1)
-                                Spacer()
-                                if output.selected { Image(systemName: "checkmark").foregroundStyle(meterTint) }
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                            .background(.white.opacity(output.selected ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 9))
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityAddTraits(output.selected ? [.isSelected] : [])
-                    }
-                    if audioOutputs.isEmpty { Text("No outputs available.").font(.caption) }
-                    if outputError { Text("Couldn’t switch audio output.").font(.caption) }
-                }
-            }
-            .scrollIndicators(.never)
-        }
+        }, done: { audioPicker = false })
     }
 
     private var player: some View {
         Group {
             if let track = media.track {
                 IslandPlayer(media: media, track: track, tint: meterTint, vinyl: coverStyle == "Small Vinyl",
-                             coverSize: size == "Big" ? 76 : 60, system: system, desktop: desktop, chooseOutput: {
+                             coverSize: size == "Big" ? 76 : 60, system: system, chooseOutput: {
                     guard let system else { return }
                     audioOutputs = system.audioOutputs()
                     outputError = false
                     audioPicker = true
                 }, shown: risen)
             } else {
-                VStack(spacing: 7) {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 50, height: 50).background(.white.opacity(0.1), in: Circle())
-                        .padding(.bottom, 3)
-                    Text("Nothing Playing").font(.system(size: 14, weight: .bold))
-                    Text(media.access?.message ?? "Play music in Spotify or Music.").font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.58)).multilineTextAlignment(.center)
-                    if media.access != nil {
-                        Button("Connect") { media.connect() }.buttonStyle(.bordered).controlSize(.small)
-                    }
-                }
-                .modifier(Rise(order: 0, shown: risen))
+                IslandNotice(icon: "music.note", title: "Nothing Playing",
+                             message: media.access?.message ?? "Play music in Spotify or Music.",
+                             button: media.access == nil ? nil : "Connect", shown: risen) { media.connect() }
             }
         }
     }
@@ -280,80 +276,88 @@ struct IslandSurface: View {
             case .mirror: mirrorEnabled
             }
         }
+        // Six pages still fit beside the notch.
+        let slot = min(12, 43 / CGFloat(max(1, pages.count - 1)))
         return HStack(spacing: 0) {
             ForEach(pages, id: \.self) { page in
-                Button {
+                // The dot under the pointer takes the wide place, so its icon has room and the row keeps its length.
+                PageDot(page: page, current: placement.page == page, pointed: pointedPage == page,
+                        width: (pointedPage ?? placement.page) == page ? PageDot.wide : slot) {
                     placement.open(page, reduceMotion: reduceMotion)
                     resize()
-                } label: {
-                    Capsule().fill(.white.opacity(placement.page == page ? 0.92 : 0.28))
-                        .frame(width: placement.page == page ? 14 : 5, height: 5)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 2.5)
-                        .contentShape(Rectangle())
+                } hover: { inside in
+                    if inside { pointedPage = page } else if pointedPage == page { pointedPage = nil }
                 }
-                .accessibilityLabel(page.rawValue).help(page.rawValue)
             }
         }
+        .padding(.leading, -2)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: pointedPage)
         .onChange(of: pages) { _, available in
             if !available.contains(placement.page) { placement.page = .player }
         }
     }
+}
 
-    private var timerPage: some View {
-        VStack(spacing: 13) {
-            if let end = timer.end {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(overlayTime(max(0, end.timeIntervalSince(context.date))))
-                        .font(.system(size: 37, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                }
-                Button("Cancel") { timer.cancel() }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.12), in: Capsule())
-            } else if timer.finished {
-                Label("Timer Done", systemImage: "checkmark.circle")
-                    .font(.headline)
-                HStack(spacing: 12) {
-                    Button("Repeat") { timer.start() }
-                    Button("Dismiss") { timer.cancel() }
-                }
-                .buttonStyle(.bordered)
-            } else {
-                HStack {
-                    Picker("Hours", selection: $timer.hours) {
-                        ForEach(0..<24) { Text("\($0) h").tag($0) }
-                    }
-                    Picker("Minutes", selection: $timer.minutes) {
-                        ForEach(0..<60) { Text("\($0) m").tag($0) }
-                    }
-                    Picker("Seconds", selection: $timer.seconds) {
-                        ForEach(0..<60) { Text("\($0) s").tag($0) }
-                    }
-                }
-                .labelsHidden()
-                HStack(spacing: 8) {
-                    ForEach([1, 5, 10], id: \.self) { minutes in
-                        Button("\(minutes) min") {
-                            timer.hours = 0
-                            timer.minutes = minutes
-                            timer.seconds = 0
-                            timer.start()
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(0.10), in: Capsule())
-                        .accessibilityLabel("Start \(minutes)-minute timer")
-                    }
-                }
-                Button("Start") { timer.start() }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.14), in: Capsule())
-                    .disabled(timer.duration == 0)
+// A dot for each page. Under the pointer it shows what is there.
+private struct PageDot: View {
+    static let wide: CGFloat = 17
+    let page: IslandPage
+    let current: Bool
+    let pointed: Bool
+    let width: CGFloat
+    let action: () -> Void
+    let hover: (Bool) -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Capsule().fill(.white.opacity(current ? 0.92 : 0.28))
+                    .frame(width: current && width == Self.wide ? 13 : 4.5, height: 4.5)
+                    .scaleEffect(pointed ? 0.4 : 1).opacity(pointed ? 0 : 1)
+                Image(systemName: page.icon).font(.system(size: 9.5, weight: .bold)).fixedSize()
+                    .scaleEffect(pointed ? 1 : 0.4).opacity(pointed ? 1 : 0)
             }
+            .frame(width: width, height: 20)
+            .contentShape(Rectangle())
         }
+        .onHover(perform: hover)
+        .accessibilityLabel(page.rawValue).accessibilityAddTraits(current ? [.isSelected] : [])
+        .help(page.rawValue)
+    }
+}
+
+// Pages slide the way the person moves. The old one fades first, so two never lie on top of each other.
+private struct PageSlide: Transition {
+    // Asked only while a page moves. A page that leaves would otherwise go the way it once came.
+    let placement: IslandPlacement
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let side: CGFloat = placement.forward ? 26 : -26
+        content
+            .offset(x: phase == .willAppear ? side : (phase == .didDisappear ? -side : 0))
+            .animation(phase == .didDisappear ? .easeOut(duration: 0.13) : .easeOut(duration: 0.24).delay(0.07)) {
+                $0.opacity(phase.isIdentity ? 1 : 0)
+            }
+    }
+}
+
+// The open page grows and shrinks with the Island's window, so nothing is cut off at the sides.
+private struct GrowsWithIsland: ViewModifier {
+    let full: CGSize
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            content.frame(width: full.width, height: full.height)
+                .scaleEffect(min(1, max(0.1, geometry.size.width / max(1, full.width))), anchor: .top)
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+        }
+    }
+}
+
+extension AnyTransition {
+    // Old words leave before new ones arrive, so two texts never lie on top of each other.
+    static var takingTurns: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.12)), removal: .opacity.animation(.easeOut(duration: 0.12)))
     }
 }
 
@@ -410,7 +414,7 @@ struct IslandAudioOutput: View {
 
     var body: some View {
         if (enabled || alwaysVisible) && system.usingHeadphones {
-            Image(systemName: system.outputName.localizedCaseInsensitiveContains("airpods") ? "airpodspro" : "headphones")
+            Image(systemName: Headphones.icon(system.outputName))
                 .rotation3DEffect(.degrees(turning ? 360 : 0), axis: (x: 0, y: 1, z: 0))
                 .onAppear {
                     guard style == "360°", !compact, !reduceMotion else { return }
@@ -427,10 +431,10 @@ struct IslandPlaybackBars: View {
     let playing: Bool
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("lowPower") private var lowPower = false
+    @ObservedObject private var power = PowerSaving.shared
 
     var body: some View {
-        PlaybackBars(playing: playing && !reduceMotion, tint: tint, lowPower: lowPower)
+        PlaybackBars(playing: playing && !reduceMotion, tint: tint, lowPower: power.on)
             .frame(width: 20, height: 15)
             .accessibilityHidden(true)
     }

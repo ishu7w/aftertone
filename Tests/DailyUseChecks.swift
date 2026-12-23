@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 
 @MainActor
@@ -54,6 +55,23 @@ func checkDailyUse() async throws {
     precondition(!defaults.bool(forKey: "islandSongName"))
     file.flags.removeValue(forKey: "islandSongName")
     try file.apply(to: defaults)
+    precondition(file.flags["islandLyrics"] == true)
+    file.flags["islandLyrics"] = false
+    try file.apply(to: defaults)
+    precondition(Preferences.File(defaults).flags["islandLyrics"] == false)
+
+    // Headphones are known by the jack, the device type, the name, or Bluetooth. Speakers are not mistaken for them.
+    func worn(_ name: String, source: UInt32? = nil, terminal: UInt32? = nil, wireless: Bool = false) -> Bool {
+        Headphones.matches(name: name, source: source, terminal: terminal, wireless: wireless)
+    }
+    precondition(worn("WH-1000XM5", wireless: true) && worn("My AirPods Pro") && worn("Bose QC45", wireless: true) && worn("Galaxy Buds2"))
+    precondition(worn("External Headphones") && worn("MacBook Pro Speakers", source: Headphones.port) && worn("USB Audio", terminal: 0x0302))
+    precondition(worn("Rockerz 450", wireless: true) && !worn("Unknown", terminal: UInt32(kAudioStreamTerminalTypeSpeaker), wireless: true))
+    for speaker in ["JBL Flip 6", "HomePod", "Bose SoundLink Mini", "Echo Dot-1B2", "My Car", "Living Room Speaker"] {
+        precondition(!worn(speaker, wireless: true), speaker)
+    }
+    precondition(!worn("MacBook Pro Speakers") && !worn("LG UltraFine Display Audio") && !worn("System Output"))
+    precondition(Headphones.icon("My AirPods Pro") == "airpodspro" && Headphones.icon("AirPods Max") == "airpodsmax" && Headphones.icon("WH-1000XM5") == "headphones")
 
     // Repeat follows what each player supports. Volume stays within limits.
     precondition(RepeatMode.off.next(for: .music) == .all)
@@ -77,6 +95,17 @@ func checkDailyUse() async throws {
     precondition(!changes.accepts(changes.revision))
     changes.finish()
     precondition(changes.accepts(changes.revision) && !changes.accepts(before))
+    // After a tap on pause, late answers that still say "playing" are ignored for a moment. Everything else counts.
+    var change = PlayChange()
+    change.begin(trackID: "1", playing: false, at: 10)
+    precondition(abs(change.patience(for: track("1"), at: 10.2)! - 1) < 0.001)
+    precondition(change.patience(for: track("1", playing: false), at: 10.3) == nil && change.patience(for: track("1"), at: 10.4) == nil)
+    change.begin(trackID: "1", playing: false, at: 20)
+    precondition(change.patience(for: track("2"), at: 20.1) == nil)
+    change.begin(trackID: "1", playing: false, at: 30)
+    precondition(change.patience(for: track("1"), at: 31.3) == nil)
+    change.begin(trackID: "1", playing: false, at: 40)
+    precondition(change.patience(for: nil, at: 40.1) == nil)
     // Missing access is named, a refusal comes first and browsers never count as a player.
     let ask = OSStatus(errAEEventWouldRequireUserConsent), refused = OSStatus(errAEEventNotPermitted)
     precondition(PlayerAccess.problem([]) == nil)
@@ -85,5 +114,5 @@ func checkDailyUse() async throws {
     precondition(PlayerAccess.problem([(.spotify, ask)]) == PlayerAccess(source: .spotify, refused: false))
     precondition(PlayerAccess.problem([(.spotify, ask), (.music, refused)]) == PlayerAccess(source: .music, refused: true))
     precondition(PlayerAccess(source: .spotify, refused: true).message.contains("Spotify"))
-    print("Player signals, first window, song names, repeat, volume and stale reading checks passed.")
+    print("Player signals, first window, song names, headphones, repeat, volume, play and pause, and stale reading checks passed.")
 }

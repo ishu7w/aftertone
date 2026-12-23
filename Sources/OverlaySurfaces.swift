@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import SwiftUI
 
 func overlayTime(_ seconds: Double) -> String {
@@ -54,72 +53,156 @@ struct OverlayControls: View {
     }
 }
 
-struct OverlayProgress: View {
-    @ObservedObject var media: MediaModel
-    var interactive = true
-    @StoredViewState private var scrub: Double?
+// Nothing on screen has to move while the display sleeps.
+@MainActor
+final class DisplayRest: ObservableObject {
+    static let shared = DisplayRest()
+    @Published private(set) var asleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
 
-    var body: some View {
-        let duration = media.track?.duration ?? 0
-        let canSeek = interactive && duration > 0
-        let trackID = media.track?.id
-        TimelineView(.animation(minimumInterval: 0.5, paused: media.track?.isPlaying != true)) { _ in
-            let position = max(0, scrub ?? media.position)
-            let fraction = duration > 0 ? min(1, position / duration) : 0
-            VStack(spacing: 3) {
-                GeometryReader { geometry in
-                    let width = geometry.size.width
-                    let bar = Capsule().fill(.white.opacity(0.16))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.62)).frame(width: width * fraction)
-                        }
-                        .frame(height: 4)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                    if canSeek {
-                        bar.gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    guard let trackID, media.track?.id == trackID else { return }
-                                    scrub = progress(value.location.x, width: width, duration: duration)
-                                }
-                                .onEnded { value in
-                                    defer { scrub = nil }
-                                    guard let trackID, media.track?.id == trackID else { return }
-                                    media.seek(to: progress(value.location.x, width: width, duration: duration))
-                                }
-                        )
-                        .id(trackID)
-                    } else {
-                        bar
-                    }
-                }
-                .frame(height: 10)
-                HStack {
-                    timeLabel(overlayTime(position))
-                    Spacer()
-                    timeLabel(duration > 0 ? "−" + overlayTime(duration - position) : "–:–")
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Playback position")
-            .accessibilityValue(overlayTime(position))
-            .accessibilityAdjustableAction { direction in
-                guard canSeek, media.track?.id == trackID else { return }
-                if direction == .increment { media.seek(by: 5) }
-                if direction == .decrement { media.seek(by: -5) }
+    private init() {
+        for (name, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.asleep = asleep }
             }
         }
-        .onChange(of: trackID) { _, _ in scrub = nil }
+    }
+}
+
+// The bar and the times under it. They are drawn once a second and only while music plays.
+struct OverlayProgress: NSViewRepresentable {
+    @ObservedObject var media: MediaModel
+    var interactive = true
+    @ObservedObject private var display = DisplayRest.shared
+
+    func makeNSView(context: Context) -> SongLineView { SongLineView() }
+
+    func updateNSView(_ view: SongLineView, context: Context) {
+        view.media = media
+        view.interactive = interactive
+        view.show(song: media.track?.id, clock: media.clockRevision, running: media.track?.isPlaying == true && !display.asleep)
     }
 
-    private func timeLabel(_ value: String) -> some View {
-        Text(value).font(.system(size: 10, weight: .semibold))
-            .monospacedDigit().foregroundStyle(.white.opacity(0.66))
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SongLineView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 200, height: 26)
+    }
+}
+
+final class SongLineView: NSView {
+    weak var media: MediaModel?
+    var interactive = false
+    private var shown: (song: String?, clock: Int, running: Bool)?
+    private var scrub: Double?
+    private var follower: Task<Void, Never>?
+    // Layers instead of drawing, because a redraw of the view wakes the whole window every second.
+    private let bar = CALayer(), done = CALayer()
+    private let times = [CATextLayer(), CATextLayer()]
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for (line, opacity) in [(bar, 0.18), (done, 0.72)] {
+            line.backgroundColor = CGColor(gray: 1, alpha: opacity)
+            line.cornerRadius = 2
+            layer?.addSublayer(line)
+        }
+        for time in times {
+            time.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+            time.fontSize = 10
+            time.foregroundColor = CGColor(gray: 1, alpha: 0.75)
+            layer?.addSublayer(time)
+        }
+        times[1].alignmentMode = .right
+        setAccessibilityElement(true)
+        setAccessibilityLabel("Playback position")
     }
 
-    private func progress(_ x: CGFloat, width: CGFloat, duration: Double) -> Double {
-        max(0, min(1, x / max(1, width))) * duration
+    required init?(coder: NSCoder) { nil }
+
+    deinit { follower?.cancel() }
+
+    private var duration: Double { media?.track?.duration ?? 0 }
+    private var position: Double { max(0, scrub ?? media?.position ?? 0) }
+
+    func show(song: String?, clock: Int, running: Bool) {
+        guard shown == nil || shown! != (song, clock, running) else { return }
+        // A new song or a jump crosses over instead of snapping.
+        if let shown, (shown.song, shown.clock) != (song, clock) {
+            let fade = CATransition()
+            fade.duration = 0.35
+            layer?.add(fade, forKey: "jump")
+        }
+        if shown?.song != song { scrub = nil }
+        shown = (song, clock, running)
+        follow()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        times.forEach { $0.contentsScale = window?.backingScaleFactor ?? 2 }
+        follow()
+    }
+
+    override func layout() {
+        super.layout()
+        refresh()
+    }
+
+    private func follow() {
+        follower?.cancel()
+        refresh()
+        guard window != nil, shown?.running == true else { return }
+        follower = Task { [weak self] in
+            while let wait = self?.media.map({ Self.untilNextSecond($0.position) }) {
+                try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                self?.refresh()
+            }
+        }
+    }
+
+    // The times change together with the seconds of the song.
+    static func untilNextSecond(_ position: Double) -> Double { 1.02 - (position - position.rounded(.down)) }
+
+    private func refresh() {
+        let position = position, duration = duration, share = duration > 0 ? min(1, position / duration) : 0
+        LyricMotion.apply {
+            bar.frame = CGRect(x: 0, y: bounds.height - 7, width: bounds.width, height: 4)
+            done.frame = CGRect(x: 0, y: bar.frame.minY, width: share > 0 ? max(4, bounds.width * share) : 0, height: 4)
+            times[0].string = overlayTime(position)
+            times[1].string = duration > 0 ? "−" + overlayTime(max(0, duration - position)) : "–:–"
+            times[0].frame = CGRect(x: 0, y: 0, width: bounds.width / 2, height: 13)
+            times[1].frame = CGRect(x: bounds.width / 2, y: 0, width: bounds.width / 2, height: 13)
+        }
+    }
+
+    // MARK: Moving through the song
+
+    override func hitTest(_ point: NSPoint) -> NSView? { interactive && duration > 0 ? super.hitTest(point) : nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { drag(event) }
+    override func mouseDragged(with event: NSEvent) { if scrub != nil { drag(event) } }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let place = scrub else { return }
+        scrub = nil
+        media?.seek(to: place)
+        refresh()
+    }
+
+    private func drag(_ event: NSEvent) {
+        scrub = max(0, min(1, convert(event.locationInWindow, from: nil).x / max(1, bounds.width))) * duration
+        refresh()
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { interactive ? .slider : .staticText }
+    override func accessibilityValue() -> Any? { overlayTime(position) }
+    override func accessibilityPerformIncrement() -> Bool { step(5) }
+    override func accessibilityPerformDecrement() -> Bool { step(-5) }
+
+    private func step(_ seconds: Double) -> Bool {
+        guard interactive, duration > 0 else { return false }
+        media?.seek(by: seconds)
+        return true
     }
 }
 
@@ -151,145 +234,4 @@ struct OverlayRecord: View {
 // The light stays still while the record turns above it.
 struct RecordShadow: View {
     var body: some View { Circle().fill(.black).padding(2).shadow(color: .black.opacity(0.5), radius: 13, y: 7) }
-}
-
-struct LockPreview: View {
-    @ObservedObject var media: MediaModel
-    let onCover: () -> Void
-    let dismiss: () -> Void
-    @AppStorage("lockRecord") private var record = true
-    @AppStorage("lockGlass") private var glass = "Liquid"
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.black.overlay {
-                    if let image = media.artwork {
-                        Image(nsImage: image).resizable().scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .blur(radius: 55)
-                            .clipped()
-                            .overlay(.black.opacity(0.51))
-                    } else {
-                        LinearGradient(colors: [.indigo.opacity(0.65), .black], startPoint: .top, endPoint: .bottom)
-                    }
-                }
-                VStack(spacing: 13) {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        VStack(spacing: -12) {
-                            Text(context.date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-                                .font(.system(size: 21, weight: .semibold))
-                            Text(context.date.formatted(.dateTime.hour().minute()))
-                                .font(.system(size: min(122, geometry.size.height * 0.14), weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                        }
-                        .foregroundStyle(.white.opacity(0.8))
-                    }
-                    Spacer(minLength: 5)
-                    if record {
-                        LockRecord(media: media, size: min(233, geometry.size.height * 0.29))
-                    }
-                    VStack(spacing: 11) {
-                        HStack(spacing: 11) {
-                            OverlayArtwork(artwork: media.artwork, size: 49)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2, perform: onCover)
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("Show lyrics")
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { onCover() }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(media.track?.title ?? "Nothing Playing").font(.headline).lineLimit(1)
-                                Text(media.track?.artist ?? "Spotify or Music").font(.subheadline)
-                                    .foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                        }
-                        if media.track != nil { OverlayProgress(media: media) }
-                        OverlayControls(media: media, size: 18)
-                    }
-                    .padding(17)
-                    .frame(width: min(378, geometry.size.width * 0.78))
-                    .background {
-                        let shape = RoundedRectangle(cornerRadius: 24)
-                        if glass == "Dark" {
-                            shape.fill(.black.opacity(0.77))
-                        } else if glass == "Frosted" {
-                            shape.fill(.regularMaterial)
-                        } else {
-                            shape.fill(.ultraThinMaterial)
-                                .overlay(shape.strokeBorder(.white.opacity(0.27), lineWidth: 1))
-                        }
-                    }
-                    Spacer(minLength: 12)
-                }
-                .padding(.top, geometry.size.height * 0.08)
-                .padding(.bottom, 14)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            Button(action: dismiss) {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                    .padding(10).background(.black.opacity(0.35), in: Circle())
-            }
-            .buttonStyle(.plain).padding(25).accessibilityLabel("Close lock screen preview")
-        }
-        .onExitCommand(perform: dismiss)
-    }
-}
-
-struct LockSessionCard: View {
-    @ObservedObject var media: MediaModel
-    let lyrics: Bool
-    @AppStorage("lockRecord") private var record = true
-    @AppStorage("lockGlass") private var glass = "Liquid"
-
-    var body: some View {
-        Group {
-            if lyrics && !media.lyrics.isEmpty {
-                LyricsSurface(media: media, fullscreen: false)
-            } else {
-                VStack(spacing: 8) {
-                    if record { LockRecord(media: media, size: 78) }
-                    if let track = media.track {
-                        HStack(spacing: 10) {
-                            if !record { OverlayArtwork(artwork: media.artwork, size: 44) }
-                            VStack(alignment: record ? .center : .leading, spacing: 3) {
-                                Text(track.title).font(.headline).lineLimit(1)
-                                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        OverlayProgress(media: media, interactive: false)
-                    }
-                    if lyrics {
-                        Text(media.lyricsMessage ?? (media.track == nil ? (media.access?.message ?? "Play a track to see lyrics.") : "No synchronized lyrics available."))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background {
-                    if glass == "Dark" { Color.black.opacity(0.84) }
-                    else if glass == "Frosted" { Rectangle().fill(.regularMaterial) }
-                    else { Rectangle().fill(.ultraThinMaterial) }
-                }
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24))
-        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18)))
-        .allowsHitTesting(false)
-    }
-}
-
-private struct LockRecord: View {
-    @ObservedObject var media: MediaModel
-    let size: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        SpinningRecord(artwork: media.artwork, size: size, turning: media.track?.isPlaying == true && !reduceMotion)
-            .background { RecordShadow() }
-    }
 }

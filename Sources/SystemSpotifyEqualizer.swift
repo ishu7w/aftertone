@@ -3,7 +3,8 @@ import AVFoundation
 import CoreAudio
 import os
 
-protocol SpotifyEqualizerRoute: AnyObject {
+// Opened and closed away from the interface, but never used from two places at once.
+protocol SpotifyEqualizerRoute: AnyObject, Sendable {
     func configure(_ bands: [Double])
     func updateRoute() throws -> Bool
     func stop()
@@ -12,7 +13,7 @@ protocol SpotifyEqualizerRoute: AnyObject {
 /// Reads only Spotify's audio process. The direct output stays active until the
 /// tap has delivered a signal and the replacement audio render is already running.
 @available(macOS 14.2, *)
-final class SpotifyEqualizer: SpotifyEqualizerRoute {
+final class SpotifyEqualizer: SpotifyEqualizerRoute, @unchecked Sendable {
     private let tapDescription = CATapDescription()
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
@@ -64,7 +65,7 @@ final class SpotifyEqualizer: SpotifyEqualizerRoute {
         filter.globalGain = -Float(max(0, min(12, bands.max() ?? 0)))
     }
 
-    /// Call on the main actor while settings enable Spotify equalization.
+    /// Call on the main actor while settings enable Spotify equalization. After an error, call stop.
     func updateRoute() throws -> Bool {
         let readings = ring.readings()
         let now = ProcessInfo.processInfo.systemUptime
@@ -72,10 +73,7 @@ final class SpotifyEqualizer: SpotifyEqualizerRoute {
         let renderHealthy = engine.isRunning && now - readings.renderTime < 0.22
         if muted {
             // Release the source if output stops responding. Silence while paused is valid.
-            if !renderHealthy || now - readings.inputTime >= 0.40 {
-                stop()
-                throw Error.suspended
-            }
+            if !renderHealthy || now - readings.inputTime >= 0.40 { throw Error.suspended }
             return true
         }
         if sourceReady && renderHealthy && readings.bufferedFrames > 256 {

@@ -9,35 +9,80 @@ struct LyricMotion {
     var style: Style
     var rate = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
 
-    func spring(_ layer: CALayer, _ key: String, to value: Any, _ duration: Double = 0.5, bounce: CGFloat = 0, delay: Double = 0) {
+    // A given start replaces wherever the layer is now.
+    func spring(_ layer: CALayer, _ key: String, from start: Any? = nil, to value: Any, _ duration: Double = 0.5, bounce: CGFloat = 0, delay: Double = 0) {
         guard style == .full else { return Self.set(layer, key, value) }
         let spring = CASpringAnimation(perceptualDuration: duration, bounce: bounce)
         spring.keyPath = key
+        // Something already moving keeps its speed, so a new target bends the movement instead of restarting it.
+        let speed = start == nil ? Self.speed(of: layer, key) : 0
+        if speed != 0, let from = Self.number(layer.presentation()?.value(forKeyPath: key)), let to = Self.number(value), abs(to - from) > 0.0001 {
+            spring.initialVelocity = min(24, max(-24, speed / (to - from)))
+        }
         spring.duration = spring.settlingDuration
-        run(spring, on: layer, key, to: value, delay: delay)
+        run(spring, on: layer, key, from: start, to: value, delay: speed == 0 ? delay : 0)
     }
 
-    func ease(_ layer: CALayer, _ key: String, to value: Any, _ duration: Double, delay: Double = 0,
+    private static func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+
+    // How fast a spring is moving this value right now, in its own units per second.
+    static func speed(of layer: CALayer, _ key: String) -> Double {
+        guard let spring = layer.animation(forKey: key) as? CASpringAnimation,
+              let from = number(spring.fromValue), let to = number(spring.toValue) else { return 0 }
+        let elapsed = layer.convertTime(CACurrentMediaTime(), from: nil) - spring.beginTime
+        guard elapsed > 0, elapsed < spring.duration else { return 0 }
+        let step = 0.0005
+        return (to - from) * (remaining(elapsed - step, of: spring) - remaining(elapsed + step, of: spring)) / (2 * step)
+    }
+
+    // The share of the distance a spring still has to travel. Core Animation uses the same formula.
+    static func remaining(_ time: Double, of spring: CASpringAnimation) -> Double {
+        let pull = sqrt(spring.stiffness / spring.mass)
+        let drag = spring.damping / (2 * sqrt(spring.stiffness * spring.mass))
+        let push = Double(spring.initialVelocity)
+        guard drag < 0.9999 else { return exp(-pull * time) * (1 + (pull - push) * time) }
+        let swing = pull * sqrt(1 - drag * drag)
+        let slope = (drag * pull - push) / swing
+        return exp(-drag * pull * time) * (cos(swing * time) + slope * sin(swing * time))
+    }
+
+    // Plays a prepared movement that belongs to a moment in the song, even one that has already begun.
+    func play(_ values: [Any], _ times: [Double], on layer: CALayer, _ key: String, name: String? = nil, from start: Double,
+              curve: CAMediaTimingFunctionName = .linear) {
+        guard let first = times.first, let last = times.last, last > first else { return }
+        let track = CAKeyframeAnimation(keyPath: key)
+        track.values = values
+        track.keyTimes = times.map { NSNumber(value: ($0 - first) / (last - first)) }
+        track.timingFunctions = Array(repeating: CAMediaTimingFunction(name: curve), count: max(0, times.count - 1))
+        track.duration = last - first
+        track.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + start + first
+        track.fillMode = .backwards
+        track.preferredFrameRateRange = rate
+        layer.add(track, forKey: name ?? key)
+    }
+
+    func ease(_ layer: CALayer, _ key: String, from start: Any? = nil, to value: Any, _ duration: Double, delay: Double = 0,
               curve: CAMediaTimingFunctionName = .easeOut) {
         guard style == .full else { return Self.set(layer, key, value) }
         let ease = CABasicAnimation(keyPath: key)
         ease.duration = duration
         ease.timingFunction = CAMediaTimingFunction(name: curve)
-        run(ease, on: layer, key, to: value, delay: delay)
+        run(ease, on: layer, key, from: start, to: value, delay: delay)
     }
 
     // Fades stay on with Reduce Motion, because nothing travels.
-    func fade(_ layer: CALayer, to opacity: Float, _ duration: Double = 0.3, delay: Double = 0) {
+    func fade(_ layer: CALayer, from start: Float? = nil, to opacity: Float, _ duration: Double = 0.3, delay: Double = 0,
+              curve: CAMediaTimingFunctionName = .easeInEaseOut) {
         guard style != .none else { return Self.set(layer, "opacity", opacity) }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.duration = duration
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        run(fade, on: layer, "opacity", to: opacity, delay: delay)
+        fade.timingFunction = CAMediaTimingFunction(name: curve)
+        run(fade, on: layer, "opacity", from: start, to: opacity, delay: delay)
     }
 
-    func remove(_ layer: CALayer, after duration: Double) {
+    func remove(_ layer: CALayer, after duration: Double, curve: CAMediaTimingFunctionName = .easeInEaseOut) {
         guard style != .none, duration > 0 else { return layer.removeFromSuperlayer() }
-        fade(layer, to: 0, duration)
+        fade(layer, to: 0, duration, curve: curve)
         Self.discard(layer, after: duration + 0.05)
     }
 
@@ -63,14 +108,12 @@ struct LyricMotion {
         layer.setValue(value, forKeyPath: key)
     }
 
-    private func run(_ animation: CABasicAnimation, on layer: CALayer, _ key: String, to value: Any, delay: Double) {
-        animation.fromValue = layer.presentation()?.value(forKeyPath: key) ?? layer.value(forKeyPath: key)
+    private func run(_ animation: CABasicAnimation, on layer: CALayer, _ key: String, from start: Any? = nil, to value: Any, delay: Double) {
+        animation.fromValue = start ?? layer.presentation()?.value(forKeyPath: key) ?? layer.value(forKeyPath: key)
         animation.toValue = value
         animation.preferredFrameRateRange = rate
-        if delay > 0 {
-            animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-            animation.fillMode = .backwards
-        }
+        animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
+        animation.fillMode = .backwards
         layer.setValue(value, forKeyPath: key)
         layer.add(animation, forKey: key)
     }
@@ -84,8 +127,120 @@ struct LyricMotion {
     }
 }
 
+// A curve through every point that never turns back, so light glides from word to word without sudden changes of speed.
+struct SmoothPath {
+    let times: [Double]
+    let values: [Double]
+    private let slopes: [Double]
+
+    init(_ times: [Double], _ values: [Double]) {
+        self.times = times
+        self.values = values
+        let count = times.count
+        guard count > 1 else { slopes = Array(repeating: 0, count: count); return }
+        let steps = (1..<count).map { (values[$0] - values[$0 - 1]) / max(0.001, times[$0] - times[$0 - 1]) }
+        var slopes = [steps[0]]
+        for index in 1..<max(1, count - 1) {
+            let before = steps[index - 1], after = steps[index]
+            // The harmonic mean stays near the slower side, which keeps the curve from overshooting.
+            slopes.append(before * after <= 0 ? 0 : 2 * before * after / (before + after))
+        }
+        if count > 2 { slopes.append(steps[count - 2]) } else { slopes.append(steps[0]) }
+        self.slopes = slopes
+    }
+
+    func value(at time: Double) -> Double {
+        guard let first = times.first, let last = times.last, time > first else { return values.first ?? 0 }
+        guard time < last else { return values.last ?? 0 }
+        let index = max(1, times.firstIndex { $0 > time } ?? times.count - 1)
+        let length = max(0.001, times[index] - times[index - 1])
+        let part = (time - times[index - 1]) / length
+        let square = part * part
+        let cube = square * part
+        let start = (2 * cube - 3 * square + 1) * values[index - 1] + (cube - 2 * square + part) * length * slopes[index - 1]
+        let end = (3 * square - 2 * cube) * values[index] + (cube - square) * length * slopes[index]
+        return start + end
+    }
+
+    // Close enough together that straight steps between them look curved.
+    func samples(every step: Double = 0.05) -> (times: [Double], values: [Double]) {
+        guard let first = times.first, let last = times.last, last > first else { return (times, values) }
+        let count = min(240, max(2, Int(((last - first) / step).rounded(.up)) + 1))
+        let moments = (0..<count).map { first + (last - first) * Double($0) / Double(count - 1) }
+        return (moments, moments.map(value))
+    }
+}
+
 // Text drawn once into a picture, so moving, scaling and fading it costs the app nothing.
-struct TextPicture {
+struct TextPicture: @unchecked Sendable {
+    // Everything that decides how a picture looks. Pictures needed soon are drawn away from the interface.
+    struct Order: @unchecked Sendable {
+        let text: String
+        let font: NSFont
+        let color: CGColor
+        let scale: CGFloat
+        var blur: CGFloat = 0
+        private let space = DisplayColors.space
+
+        init(text: String, font: NSFont, color: CGColor, scale: CGFloat, blur: CGFloat = 0) {
+            (self.text, self.font, self.color, self.scale, self.blur) = (text, font, color, scale, blur)
+        }
+
+        fileprivate var key: String {
+            let shade = (color.components ?? []).map { "\($0)" }.joined(separator: ",")
+            return "\(text)|\(font.fontName)|\(font.pointSize)|\(shade)|\(scale)|\(blur)|\(CFHash(space))"
+        }
+    }
+
+    // Keeps the pictures that were used last. A full NSCache also drops new ones, and then words are drawn while people wait.
+    private final class Shelf: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [String: (picture: TextPicture, cost: Int, turn: Int)] = [:]
+        private var total = 0
+        private var turn = 0
+
+        func take(_ key: String) -> TextPicture? {
+            lock.withLock {
+                turn += 1
+                kept[key]?.turn = turn
+                return kept[key]?.picture
+            }
+        }
+
+        func keep(_ picture: TextPicture, _ key: String) {
+            let cost = picture.image.bytesPerRow * picture.image.height
+            lock.withLock {
+                turn += 1
+                total += cost - (kept.updateValue((picture, cost, turn), forKey: key)?.cost ?? 0)
+                while total > 24 << 20, kept.count > 1, let oldest = kept.min(by: { $0.value.turn < $1.value.turn }) {
+                    kept[oldest.key] = nil
+                    total -= oldest.value.cost
+                }
+            }
+        }
+    }
+
+    private static let ready = Shelf()
+
+    static func prepare(_ orders: [Order]) {
+        for order in orders {
+            if Task.isCancelled { return }
+            _ = draw(order)
+        }
+    }
+
+    static func draw(_ order: Order) -> TextPicture? {
+        let key = order.key
+        if let kept = ready.take(key) { return kept }
+        guard let picture = make(order) else { return nil }
+        ready.keep(picture, key)
+        return picture
+    }
+
+    static func draw(_ text: String, _ font: NSFont, _ color: CGColor, scale: CGFloat, blur: CGFloat = 0) -> TextPicture? {
+        draw(Order(text: text, font: font, color: color, scale: scale, blur: blur))
+    }
+
     let image: CGImage
     let size: CGSize
     let width: CGFloat
@@ -103,19 +258,17 @@ struct TextPicture {
     }
 
     // Blur is a Gaussian shadow of the text, without the text itself.
-    @MainActor static func draw(_ text: String, _ font: NSFont, _ color: CGColor, scale: CGFloat, blur: CGFloat = 0) -> TextPicture? {
-        let line = line(text, font, color)
+    private static func make(_ order: Order) -> TextPicture? {
+        let (font, color, blur) = (order.font, order.color, order.blur)
+        let line = line(order.text, font, color)
         var ascent: CGFloat = 0, descent: CGFloat = 0
         let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
         guard width > 0 else { return nil }
         // Leave room for glyphs that reach past their own width.
         let pad = ceil(font.pointSize * 0.14 + blur * 2)
         let size = CGSize(width: ceil(width) + pad * 2, height: ceil(ascent + descent) + pad * 2)
-        let scale = min(scale, 8192 / max(size.width, size.height))
-        guard let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return nil }
+        let scale = min(order.scale, 8192 / max(size.width, size.height))
+        guard let context = DisplayColors.context(width: Int(size.width * scale), height: Int(size.height * scale)) else { return nil }
         context.scaleBy(x: scale, y: scale)
         context.textPosition = CGPoint(x: pad, y: pad + descent)
         if blur > 0 {
@@ -202,5 +355,27 @@ extension CALayer {
         timeOffset = 0
         beginTime = 0
         beginTime = convertTime(CACurrentMediaTime(), from: nil) - held
+    }
+}
+
+// Something worked out in the background before it is needed. Asking early waits for it, or does the work itself.
+final class Prepared<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var work: (() -> Value)?
+    private var result: Value?
+
+    init(_ work: @escaping () -> Value) {
+        self.work = work
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in _ = self?.value }
+    }
+
+    var value: Value {
+        lock.withLock {
+            if let result { return result }
+            let made = work!()
+            result = made
+            work = nil
+            return made
+        }
     }
 }

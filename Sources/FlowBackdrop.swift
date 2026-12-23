@@ -51,20 +51,16 @@ final class FlowView: NSView {
 
     func show(_ next: CGImage) {
         guard texture !== next else { return }
-        let fades = texture != nil
+        // The fade runs outside the drifting group, because a paused layer would never finish it.
+        if texture != nil {
+            let fade = CATransition()
+            fade.duration = 0.75
+            layer?.add(fade, forKey: "cover")
+        }
         texture = next
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for blob in blobs {
-            if fades {
-                let fade = CABasicAnimation(keyPath: "contents")
-                fade.fromValue = blob.contents
-                fade.duration = 0.75
-                // The group may be paused, and a paused layer would never finish its fade.
-                if moving { blob.add(fade, forKey: "contents") }
-            }
-            blob.contents = next
-        }
+        blobs.forEach { $0.contents = next }
         CATransaction.commit()
     }
 

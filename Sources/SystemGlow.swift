@@ -4,6 +4,7 @@ import os
 
 protocol AudioLevelMeter: AnyObject {
     func setAnalyzing(_ enabled: Bool)
+    func close()
 }
 
 // The time between a sound reaching the Mac's mixer and the listener. Wireless headphones add the most.
@@ -36,6 +37,7 @@ final class SystemAudioMeter: AudioLevelMeter {
     private struct Analysis {
         var enabled = true
         var analyzer: BeatAnalyzer
+        var silence = SilentSpell()
     }
     private var analysis: OSAllocatedUnfairLock<Analysis>?
     private let queue = DispatchQueue(label: "Aftertone.BeatGlow", qos: .userInteractive)
@@ -49,12 +51,12 @@ final class SystemAudioMeter: AudioLevelMeter {
         self.onReading = onReading
         do { try start() }
         catch {
-            stop()
+            close()
             throw error
         }
     }
 
-    deinit { stop() }
+    deinit { close() }
 
     private func start() throws {
         let description = CATapDescription()
@@ -102,6 +104,8 @@ final class SystemAudioMeter: AudioLevelMeter {
         let analysis = OSAllocatedUnfairLock(initialState: Analysis(analyzer: BeatAnalyzer(sampleRate: format.mSampleRate)))
         self.analysis = analysis
         let onReading = self.onReading
+        let device = deviceID, usual = Self.pieceSize(of: device)
+        let resizing = DispatchQueue(label: "Aftertone.BeatGlow.pieces", qos: .userInitiated)
         // Deliver on a normal queue, because reporting a beat is not safe on the realtime audio thread.
         try check(AudioDeviceCreateIOProcIDWithBlock(&ioProc, deviceID, queue) { _, input, _, _, _ in
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
@@ -110,9 +114,14 @@ final class SystemAudioMeter: AudioLevelMeter {
             let channels = max(1, Int(buffer.mNumberChannels))
             let frames = Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride / channels
             let now = ProcessInfo.processInfo.systemUptime
-            let reading = analysis.withLockUnchecked { state in
-                state.enabled ? state.analyzer.process(data, frames: frames, channels: channels, at: now) : nil
+            let (reading, silent) = analysis.withLockUnchecked { state -> (BeatAnalyzer.Reading?, Bool?) in
+                guard state.enabled else { return (nil, nil) }
+                let reading = state.analyzer.process(data, frames: frames, channels: channels, at: now)
+                let change = state.silence.hear(state.analyzer.hears || !reading.beats.isEmpty, at: now)
+                return (state.silence.long && change == nil ? nil : reading, change)
             }
+            // In a long silence the sound arrives in large pieces, so the Mac wakes up far less often.
+            if let silent, let usual { resizing.async { Self.setPieceSize(silent ? max(usual, 4096) : usual, of: device) } }
             if let reading, !reading.beats.isEmpty || reading.level != nil { onReading(reading) }
         })
         guard let ioProc else { throw MeterError.unavailable }
@@ -120,17 +129,36 @@ final class SystemAudioMeter: AudioLevelMeter {
         started = true
     }
 
-    private func stop() {
-        if let ioProc {
-            if started { AudioDeviceStop(deviceID, ioProc) }
-            AudioDeviceDestroyIOProcID(deviceID, ioProc)
-        }
-        if deviceID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(deviceID) }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
+    private static var pieceSizeAddress: AudioObjectPropertyAddress {
+        .init(mSelector: kAudioDevicePropertyBufferFrameSize, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func pieceSize(of device: AudioObjectID) -> UInt32? {
+        var address = pieceSizeAddress, value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr && value > 0 ? value : nil
+    }
+
+    private static func setPieceSize(_ frames: UInt32, of device: AudioObjectID) {
+        var address = pieceSizeAddress, value = frames
+        AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+    }
+
+    // Closing an audio device can take a while, so it happens away from the interface.
+    func close() {
+        let device = deviceID, tap = tapID, proc = ioProc, running = started
         ioProc = nil
         deviceID = AudioObjectID(kAudioObjectUnknown)
         tapID = AudioObjectID(kAudioObjectUnknown)
         started = false
+        guard device != kAudioObjectUnknown || tap != kAudioObjectUnknown else { return }
+        DispatchQueue.global(qos: .utility).async {
+            if let proc {
+                if running { AudioDeviceStop(device, proc) }
+                AudioDeviceDestroyIOProcID(device, proc)
+            }
+            if device != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(device) }
+            if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        }
     }
 
     func setAnalyzing(_ enabled: Bool) {

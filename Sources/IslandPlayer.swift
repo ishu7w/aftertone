@@ -9,11 +9,11 @@ struct IslandPlayer: View {
     let vinyl: Bool
     let coverSize: CGFloat
     let system: SystemFeatures?
-    let desktop: () -> Void
     let chooseOutput: () -> Void
     // Rows rise into place one after another when the Island opens.
     let shown: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("desktopShown") private var onDesktop = false
     @StoredViewState private var skips = 0
     @StoredViewState private var returns = 0
 
@@ -26,18 +26,19 @@ struct IslandPlayer: View {
                     Marquee(text: track.artist, font: .systemFont(ofSize: 12, weight: .medium), opacity: 0.6)
                 }
                 .id(track.id)
-                .transition(reduceMotion ? .opacity : .asymmetric(insertion: .offset(x: 16).combined(with: .opacity),
-                                                                  removal: .offset(x: -16).combined(with: .opacity)))
+                .transition(reduceMotion ? .takingTurns : .asymmetric(
+                    insertion: .offset(x: 14).combined(with: .opacity).animation(.smooth(duration: 0.36).delay(0.1)),
+                    removal: .offset(x: -10).combined(with: .opacity).animation(.easeIn(duration: 0.12))))
                 .contextMenu {
                     Button("Copy Track and Artist") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " — "), forType: .string)
                     }
                 }
-                IslandPlaybackBars(playing: track.isPlaying, tint: tint)
+                .modifier(Rise(order: 0, shown: shown))
+                IslandPlaybackBars(playing: track.isPlaying, tint: tint).modifier(Rise(order: 0, shown: shown))
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: track.id)
-            .modifier(Rise(order: 0, shown: shown))
             Spacer(minLength: 0)
             IslandSeekBar(media: media, tint: tint).modifier(Rise(order: 1, shown: shown))
             Spacer(minLength: 0)
@@ -55,7 +56,7 @@ struct IslandPlayer: View {
     }
 
     private var cover: some View {
-        Button(action: desktop) {
+        Button { onDesktop.toggle() } label: {
             Group {
                 if vinyl {
                     SpinningRecord(artwork: media.artwork, size: coverSize, label: 0.7, turning: track.isPlaying && !reduceMotion)
@@ -73,21 +74,22 @@ struct IslandPlayer: View {
         .scaleEffect(track.isPlaying || reduceMotion ? 1 : 0.9)
         .opacity(track.isPlaying ? 1 : 0.72)
         .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.68), value: track.isPlaying)
+        // It grows out of the small record in the compact row.
         .scaleEffect(shown || reduceMotion ? 1 : 0.3, anchor: .topLeading)
-        .offset(y: shown || reduceMotion ? 0 : -26)
+        .offset(y: shown || reduceMotion ? 0 : -36)
         .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.76), value: shown)
-        .accessibilityLabel("Show on Desktop")
-        .help("Show on Desktop")
+        .accessibilityLabel(onDesktop ? "Hide from Desktop" : "Show on Desktop")
+        .help(onDesktop ? "Hide from Desktop" : "Show on Desktop")
         .onDrag {
             let provider = NSItemProvider(object: track.title as NSString)
-            desktop()
+            onDesktop = true
             return provider
         }
     }
 
     private var transport: some View {
         HStack(spacing: 14) {
-            mode(shuffle: true)
+            PlayerMode(media: media, shuffle: true, tint: tint)
             Button { returns += 1; media.previous() } label: {
                 Image(systemName: "backward.fill").symbolEffect(.bounce, options: .speed(1.6), value: reduceMotion ? 0 : returns)
             }
@@ -104,35 +106,10 @@ struct IslandPlayer: View {
                 Image(systemName: "forward.fill").symbolEffect(.bounce, options: .speed(1.6), value: reduceMotion ? 0 : skips)
             }
             .buttonStyle(IslandPress(size: 38, icon: 19)).accessibilityLabel("Forward").help("Forward")
-            mode(shuffle: false)
+            PlayerMode(media: media, shuffle: false, tint: tint)
         }
         .frame(maxWidth: .infinity)
         .overlay(alignment: .trailing) { if track.source.isBrowser { output } }
-    }
-
-    @ViewBuilder private func mode(shuffle: Bool) -> some View {
-        if !track.source.isBrowser {
-            let options = media.options
-            let on = shuffle ? options?.shuffle == true : options.map { $0.repeats != .off } ?? false
-            Button {
-                guard let options else { return }
-                media.change(shuffle ? .shuffle(!options.shuffle) : .repeats(options.repeats.next(for: track.source)))
-            } label: {
-                Image(systemName: shuffle ? "shuffle" : (options?.repeats == .one ? "repeat.1" : "repeat"))
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                    .foregroundStyle(on ? tint : .white.opacity(0.5))
-                    .overlay(alignment: .bottom) {
-                        Circle().fill(tint).frame(width: 3.5, height: 3.5).offset(y: 6)
-                            .scaleEffect(on ? 1 : 0.01).opacity(on ? 1 : 0)
-                    }
-            }
-            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.6), value: on)
-            .buttonStyle(IslandPress(size: 30, icon: 13))
-            .disabled(options == nil)
-            .accessibilityLabel(shuffle ? "Shuffle" : "Repeat")
-            .accessibilityValue(shuffle ? (on ? "On" : "Off") : options?.repeats.rawValue ?? "Off")
-            .help(shuffle ? "Shuffle" : "Repeat")
-        }
     }
 
     @ViewBuilder private var output: some View {
@@ -159,7 +136,8 @@ struct IslandBar: View {
             let active = enabled && (hovering || dragging)
             Capsule().fill(.white.opacity(active ? 0.22 : 0.15))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(fill.opacity(active ? 1 : 0.86)).frame(width: width * min(1, max(0, fraction)))
+                    // Without a group of its own the played part goes missing for a moment after its tint has changed.
+                    Capsule().fill(fill.opacity(active ? 1 : 0.86)).frame(width: width * min(1, max(0, fraction))).geometryGroup()
                 }
                 .clipShape(Capsule())
                 .frame(height: active ? 8 : 5)
@@ -183,6 +161,8 @@ struct IslandBar: View {
 struct IslandSeekBar: View {
     @ObservedObject var media: MediaModel
     let tint: Color
+    // The times stand beside the bar instead of under it.
+    var inline = false
     @StoredViewState private var scrub: Double?
 
     var body: some View {
@@ -190,20 +170,32 @@ struct IslandSeekBar: View {
         let trackID = media.track?.id
         TimelineView(.animation(minimumInterval: 0.5, paused: media.track?.isPlaying != true)) { _ in
             let position = max(0, scrub ?? media.position)
-            VStack(spacing: 1) {
-                IslandBar(fraction: duration > 0 ? position / duration : 0, fill: tint, enabled: duration > 0) { scrub = $0 * duration } ended: { place in
-                    if media.track?.id == trackID { media.seek(to: place * duration) }
-                    scrub = nil
-                }
-                HStack {
-                    Text(overlayTime(position))
-                    Spacer()
-                    Text(duration > 0 ? "−" + overlayTime(duration - position) : "–:–")
-                }
-                .font(.system(size: 10, weight: .semibold)).monospacedDigit()
-                .foregroundStyle(.white.opacity(scrub == nil ? 0.5 : 0.95))
-                .animation(.smooth(duration: 0.2), value: scrub == nil)
+            let bar = IslandBar(fraction: duration > 0 ? position / duration : 0, fill: tint, enabled: duration > 0) { scrub = $0 * duration } ended: { place in
+                if media.track?.id == trackID { media.seek(to: place * duration) }
+                scrub = nil
             }
+            let start = Text(overlayTime(position)), end = Text(duration > 0 ? "−" + overlayTime(duration - position) : "–:–")
+            Group {
+                if inline {
+                    HStack(spacing: 10) {
+                        start.frame(minWidth: 34, alignment: .trailing)
+                        bar
+                        end.frame(minWidth: 34, alignment: .leading)
+                    }
+                } else {
+                    VStack(spacing: 1) {
+                        bar
+                        HStack {
+                            start
+                            Spacer()
+                            end
+                        }
+                    }
+                }
+            }
+            .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(.white.opacity(scrub == nil ? 0.5 : 0.95))
+            .animation(.smooth(duration: 0.2), value: scrub == nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback position")
             .accessibilityValue(overlayTime(position))
@@ -254,7 +246,7 @@ private struct IslandOutputButton: View {
             if system.usingHeadphones {
                 IslandAudioOutput(system: system, compact: false, alwaysVisible: true)
             } else {
-                Image(systemName: "laptopcomputer")
+                Image(systemName: system.outputIcon)
             }
         }
         .buttonStyle(IslandPress(size: 24, icon: 11, plate: 0.12))

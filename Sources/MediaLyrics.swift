@@ -46,6 +46,12 @@ enum LyricsClient {
         let plainLyrics: String?
     }
 
+    private struct Found: Sendable {
+        var lines: [LyricLine] = []
+        var hasLyrics = false
+        var certain = false
+    }
+
     private static let tags = try! NSRegularExpression(pattern: #"\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]"#)
     private static let offsetTag = try! NSRegularExpression(pattern: #"(?im)^\[offset:([+-]?\d+)\]"#)
 
@@ -59,20 +65,6 @@ enum LyricsClient {
             URLQueryItem(name: "track_name", value: track.title),
             URLQueryItem(name: "artist_name", value: track.artist)
         ]
-        var hasLyrics = false
-        if track.duration > 0, track.duration <= 86_400 {
-            let exact = query + [
-                URLQueryItem(name: "album_name", value: track.album),
-                URLQueryItem(name: "duration", value: String(Int(track.duration.rounded())))
-            ]
-            if let data = try await request("get", query: exact, session: session) {
-                let record = try JSONDecoder().decode(Record.self, from: data)
-                let lines = usableLines(record)
-                if !lines.isEmpty { return (lines, true) }
-                hasLyrics = record.plainLyrics?.isEmpty == false
-            }
-        }
-
         let title = withoutFeaturedArtist(track.title)
         let song = songName(track.title)
         let key = matchKey(song)
@@ -88,8 +80,8 @@ enum LyricsClient {
         let plain = [URLQueryItem(name: "track_name", value: song), fallback[1]]
         var searches = [query]
         for search in [fallback, plain] where !searches.contains(search) { searches.append(search) }
-        for search in searches {
-            guard let data = try await request("search", query: search, session: session) else { continue }
+        let searchRecords = { (search: [URLQueryItem]) async throws -> Found in
+            guard let data = try await request("search", query: search, session: session) else { return Found() }
             let candidates = try JSONDecoder().decode([Record].self, from: data)
             let matches = candidates.filter { candidate in
                 guard matchKey(songName(candidate.trackName ?? "")) == key else { return false }
@@ -102,12 +94,64 @@ enum LyricsClient {
                 if leftExact != rightExact { return leftExact }
                 return abs(($0.duration ?? 0) - track.duration) < abs(($1.duration ?? 0) - track.duration)
             }
+            var found = Found()
             for match in matches {
-                let lines = usableLines(match)
-                if !lines.isEmpty { return (lines, true) }
-                hasLyrics = hasLyrics || match.plainLyrics?.isEmpty == false
+                found.lines = usableLines(match)
+                if !found.lines.isEmpty {
+                    // The same artist and length is the same recording, so there is nothing better to wait for.
+                    found.certain = normalized(match.artistName ?? "") == artist && abs((match.duration ?? 0) - track.duration) <= 2
+                    found.hasLyrics = true
+                    break
+                }
+                found.hasLyrics = found.hasLyrics || match.plainLyrics?.isEmpty == false
+            }
+            return found
+        }
+
+        // The exact lookup can take many seconds, so the search runs beside it. The first sure answer wins.
+        var lookups: [@Sendable () async throws -> Found] = [{ try await searchRecords(query) }]
+        if track.duration > 0, track.duration <= 86_400 {
+            let exact = query + [
+                URLQueryItem(name: "album_name", value: track.album),
+                URLQueryItem(name: "duration", value: String(Int(track.duration.rounded())))
+            ]
+            lookups.append {
+                guard let data = try await request("get", query: exact, session: session) else { return Found() }
+                let record = try JSONDecoder().decode(Record.self, from: data)
+                let lines = usableLines(record)
+                return Found(lines: lines, hasLyrics: !lines.isEmpty || record.plainLyrics?.isEmpty == false, certain: true)
             }
         }
+        var best: [LyricLine] = []
+        var hasLyrics = false
+        var problems: [Error] = []
+        await withTaskGroup(of: Swift.Result<Found, Error>.self) { group in
+            for lookup in lookups {
+                group.addTask { do { return .success(try await lookup()) } catch { return .failure(error) } }
+            }
+            for await answer in group {
+                switch answer {
+                case .success(let found):
+                    hasLyrics = hasLyrics || found.hasLyrics
+                    if !found.lines.isEmpty, best.isEmpty || found.certain { best = found.lines }
+                    if !found.lines.isEmpty, found.certain { return group.cancelAll() }
+                case .failure(let error): problems.append(error)
+                }
+            }
+        }
+        if !best.isEmpty { return (best, true) }
+        try Task.checkCancellation()
+        // Nothing answered, so more questions would fail as well.
+        if problems.count == lookups.count { throw problems[0] }
+        for search in searches.dropFirst() {
+            do {
+                let found = try await searchRecords(search)
+                if !found.lines.isEmpty { return (found.lines, true) }
+                hasLyrics = hasLyrics || found.hasLyrics
+            } catch { problems.append(error) }
+        }
+        // A lookup that failed might have had the lyrics. Try again later instead of remembering a miss.
+        if let problem = problems.first { throw problem }
         return ([], hasLyrics)
     }
 
