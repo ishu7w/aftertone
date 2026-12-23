@@ -99,7 +99,7 @@ struct SettingsView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 7) {
-                Image(systemName: "opticaldisc.fill").font(.system(size: 19)).foregroundStyle(.secondary)
+                Image(nsImage: Mark.image).foregroundStyle(.secondary)
                 Text("Aftertone").font(.system(size: 14, weight: .bold))
             }
             // Clear of the close button.
@@ -195,7 +195,7 @@ struct SettingsView: View {
         }
         SettingsGroup(title: "In the Closed Island", note: lyricsEnabled ? nil : "For the words of online songs, turn on Find Lyrics Online in Lyrics.") {
             ToggleRow("Song Name", "Shows for a moment when a new song starts", "music.note", "islandSongName", true)
-            ToggleRow("Live Lyrics", "The line being sung, under the notch", "quote.bubble.fill", "islandLyrics", true)
+            ToggleRow("Lyrics in the Notch", "The line being sung, under the notch", "quote.bubble.fill", "islandLyrics")
             ToggleRow("Swipe to Change Songs", "Swipe left or right with two fingers on the closed Island", "hand.draw.fill", "islandSwipe", true)
         }
         SettingsGroup(title: "Pages") {

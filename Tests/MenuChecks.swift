@@ -13,7 +13,7 @@ func checkMenu() {
     func track(playing: Bool, title: String = "Golden Hour") -> MediaTrack {
         MediaTrack(id: "1", title: title, artist: "Nova Lane", album: "", duration: 200, position: 50, isPlaying: playing, source: .spotify)
     }
-    let rest = ["-", "Open Lyrics", "Lock Screen Preview", "-", "Notch Island", "Beat Glow", "Desktop Scene", "-", "Settings…", "Quit Aftertone"]
+    let rest = ["-", "Open Lyrics", "Lock Screen Preview", "-", "Notch Island", "Lyrics in the Notch", "Beat Glow", "Desktop Scene", "-", "Settings…", "Quit Aftertone"]
 
     // Without a song there is one quiet line. A player that needs permission says so and offers the way out.
     status.show(nil, cover: nil, access: nil, position: 0)
@@ -40,6 +40,21 @@ func checkMenu() {
     precondition(!defaults.bool(forKey: "islandEnabled") && defaults.bool(forKey: "glowEnabled"))
     status.menuNeedsUpdate(menu)
     precondition(checked() == ["Beat Glow", "Desktop Scene"])
+
+    // Words in the notch come and go with one click. Without the notch there is nothing to choose.
+    let words = menu.indexOfItem(withTitle: "Lyrics in the Notch")
+    precondition(menu.item(at: words)?.isEnabled == false)
+    defaults.set(true, forKey: "islandEnabled")
+    status.menuNeedsUpdate(menu)
+    precondition(menu.item(at: words)?.isEnabled == true && !checked().contains("Lyrics in the Notch"))
+    // With no way to find words online, the item says what is missing.
+    precondition(menu.item(at: words)?.toolTip?.contains("Find Lyrics Online") == true)
+    defaults.set(true, forKey: "lyricsEnabled")
+    menu.performActionForItem(at: words)
+    status.menuNeedsUpdate(menu)
+    precondition(defaults.bool(forKey: "islandLyrics") && checked().contains("Lyrics in the Notch") && menu.item(at: words)?.toolTip == nil)
+    menu.performActionForItem(at: words)
+    precondition(!defaults.bool(forKey: "islandLyrics"))
 
     // The song, and a button that says what it will do.
     var pressed: [String] = []
@@ -74,6 +89,17 @@ func checkMenu() {
 
     // Settings give the keyboard back to an app a person can see, never to Aftertone itself.
     precondition(SettingsWindow.appOnTop()?.processIdentifier != getpid())
+    // The sign takes the color of the menu bar. Its echoes get fainter from left to right.
+    precondition(Mark.image.isTemplate && Mark.image.accessibilityDescription == "Aftertone")
+    let sign = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 22, pixelsHigh: 16, bitsPerSample: 8, samplesPerPixel: 4,
+                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: sign)
+    Mark.image.draw(in: NSRect(x: 0, y: 0, width: 22, height: 16))
+    NSGraphicsContext.restoreGraphicsState()
+    let ink: [CGFloat] = [7, 16, 20].map { sign.colorAt(x: $0, y: 8)?.alphaComponent ?? 0 }
+    precondition(ink[0] > 0.98 && ink[1] < 0.8 && ink[1] > 0.65 && ink[2] < 0.5 && ink[2] > 0.35, "\(ink)")
+
     precondition(StatusMenu.tip(nil) == "Aftertone" && StatusMenu.tip(track(playing: true)) == "Golden Hour · Nova Lane")
     precondition(NSImage(systemSymbolName: "opticaldisc.fill", accessibilityDescription: "Aftertone")?.isTemplate == true)
     print("Menu items, check marks, song, buttons and resting checks passed.")

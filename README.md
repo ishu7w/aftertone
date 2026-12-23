@@ -34,7 +34,7 @@ Aftertone is a native SwiftUI and AppKit menu bar player for **Spotify and Apple
 
 | Feature | What you can do |
 | --- | --- |
-| **Island** | See each new song's name and the line being sung under the notch. Swipe with two fingers to change the song, or open the player to seek, set volume, shuffle or repeat and switch audio output. Choose a classic or floating layout. |
+| **Island** | See each new song's name under the notch, and the line being sung if you like. Swipe with two fingers to change the song, or open the player to seek, set volume, shuffle or repeat and switch audio output. Choose a classic or floating layout. |
 | **Lyrics** | Follow synchronized lyrics in five styles, from calm lines to constellations that form word by word. Control the music from the full-screen view, import a timed `.lrc` file or adjust timing for every song or just one. |
 | **Desktop and lock screen** | Display album art as a spinning record, a sleeve or a wash of color behind your windows, and a glass player card while the Mac is locked. |
 | **Beat Glow** | Choose where the light appears, light kicks and snares in the two strongest colors from the album cover, or keep the light steady. |
@@ -67,7 +67,7 @@ Quit the old app before launching the new one. Aftertone copies preferences on f
 ## First play
 
 1. Start a song in the Spotify or Music desktop app.
-2. Click the disc icon in the menu bar. If it shows no song, choose **Connect** and allow Automation when macOS asks.
+2. Click the Aftertone icon in the menu bar. If it shows no song, choose **Connect** and allow Automation when macOS asks.
 3. Click the closed Island to open the player, or swipe over it with two fingers to change the song. Right-click the song title to copy the title and artist.
 4. For lyrics, open **Settings → Lyrics**. Turn on **Find Lyrics Online**, or choose **Import Timed Lyrics** for a local UTF-8 `.lrc` file. You can also drop the file onto that row. Imported lyrics take priority.
 
@@ -77,7 +77,7 @@ If the player is empty, check **System Settings → Privacy & Security → Autom
 
 - **Island** — Choose Album for a tint from the current cover. Adjust Extra Width or choose a floating layout.
 - **General → Display** — Select the screen for the Island, desktop scene and new previews. Automatic selection takes over while that display is disconnected.
-- **Island → Live Lyrics** — Show or hide the line being sung under the notch.
+- **Island → Lyrics in the Notch** — Show the line being sung under the notch. It is off until you turn it on here or in the menu bar menu.
 - **Lyrics → Background** — Choose Cover for slow, soft light in the colors of the album cover, or pick Black, White or Aura.
 - **Lyrics → This Song Only** — Move lyrics earlier or later for the current song. The same control appears in the full-screen view.
 - **General → Low Power Mode** — Slow down playback checks, lyric animations and the playback bars. This is also on while macOS is in Low Power Mode.

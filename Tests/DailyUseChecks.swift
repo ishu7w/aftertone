@@ -55,10 +55,11 @@ func checkDailyUse() async throws {
     precondition(!defaults.bool(forKey: "islandSongName"))
     file.flags.removeValue(forKey: "islandSongName")
     try file.apply(to: defaults)
-    precondition(file.flags["islandLyrics"] == true)
-    file.flags["islandLyrics"] = false
+    // Words in the notch are a choice. They stay away until they are turned on.
+    precondition(file.flags["islandLyrics"] == false)
+    file.flags["islandLyrics"] = true
     try file.apply(to: defaults)
-    precondition(Preferences.File(defaults).flags["islandLyrics"] == false)
+    precondition(Preferences.File(defaults).flags["islandLyrics"] == true)
 
     // Headphones are known by the jack, the device type, the name, or Bluetooth. Speakers are not mistaken for them.
     func worn(_ name: String, source: UInt32? = nil, terminal: UInt32? = nil, wireless: Bool = false) -> Bool {

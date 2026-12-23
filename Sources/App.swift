@@ -77,7 +77,7 @@ final class AftertoneDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         UserDefaults.standard.register(defaults: [
             "islandEnabled": true, "islandSize": "Compact", "islandLook": "Black",
             "islandShape": "Classic", "islandCover": "Big Cover", "islandTimer": true,
-            "islandNotes": true, "islandSongName": true, "islandLyrics": true, "desktopStyle": "Turntable", "lyricsStyle": "Lines",
+            "islandNotes": true, "islandSongName": true, "desktopStyle": "Turntable", "lyricsStyle": "Lines",
             "lyricsBackground": "Black", "lyricsColor": "From the Album", "lyricsScatter": 0.35,
             "lockRecord": true, "lockGlass": "Liquid", "glowStyle": "Edges",
             "glowThickness": 0.35, "glowBrightness": 0.6, "glowMotion": "To the Beat",
@@ -85,8 +85,8 @@ final class AftertoneDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
             "headphonesEnabled": true, "headphonesStyle": "360°"
         ])
         NSApp.mainMenu = makeMenu()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "opticaldisc.fill", accessibilityDescription: "Aftertone")
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = Mark.image
         item.menu = statusMenu.menu
         songName = media.$track.map(StatusMenu.tip).removeDuplicates().sink { [weak item] in item?.button?.toolTip = $0 }
         status = item

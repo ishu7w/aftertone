@@ -62,7 +62,7 @@ enum Preferences {
                 levels[key] = defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key)
             }
             flags = Dictionary(uniqueKeysWithValues: switches.map { key in
-                (key, defaults.object(forKey: key) == nil ? ["islandCollapseOnExit", "islandSongName", "islandLyrics", "islandSwipe"].contains(key) : defaults.bool(forKey: key))
+                (key, defaults.object(forKey: key) == nil ? ["islandCollapseOnExit", "islandSongName", "islandSwipe"].contains(key) : defaults.bool(forKey: key))
             })
         }
 

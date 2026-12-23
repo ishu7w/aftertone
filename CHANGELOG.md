@@ -4,7 +4,7 @@
 
 ### Lyrics
 
-- Added live lyrics to the Island. The line being sung lights up under the notch while you work. It steps aside in long breaks and while music is paused. Long lines glide along with the voice. Turn off Live Lyrics in Island settings to hide it.
+- Added lyrics in the notch. The line being sung lights up under it while you work, steps aside in long breaks and while music is paused, and glides along with the voice when it is long. This is off until you turn on Lyrics in the Notch, in the menu bar menu or in Island settings.
 - Full-screen lyrics have a player. Move the pointer to see the cover, the controls, a seek bar and a row of styles, backgrounds and timing. It leaves after a moment, together with the pointer.
 - Full-screen lyrics answer to keys. Space plays and pauses, the arrows move five seconds, Command with an arrow changes the song, S and B change the style and the background, plus and minus move the words, and Escape closes.
 - In Lines, click a line to jump to it.
@@ -38,6 +38,7 @@
 
 ### Window, menu and lock screen
 
+- Aftertone has a new logo, Echo: a bright tone and what stays after it. The menu bar and the window show it in one color, and the smallest sizes have a drawing of their own.
 - Redesigned the main window. Now Playing is a full player whose record slides out of its sleeve while music plays, and every page shares one look and moves smoothly.
 - The menu bar menu shows the song with its controls, and check marks for what is on.
 - Redesigned the lock screen card. It is made of glass in the colors of the cover, with the record behind it or the words beside it. The preview shows the same card, and it uses about a fifth of the power.

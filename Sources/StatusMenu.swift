@@ -13,6 +13,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let song = NSMenuItem(title: "Now Playing", action: nil, keyEquivalent: "")
     private let nothing = NSMenuItem(title: "Nothing Playing", action: nil, keyEquivalent: "")
     private let blocked = NSMenuItem(title: "Not Connected", action: nil, keyEquivalent: "")
+    private let words = NSMenuItem(title: "Lyrics in the Notch", action: nil, keyEquivalent: "")
     private let connect = NSMenuItem(title: "Connect", action: #selector(AftertoneDelegate.connect), keyEquivalent: "")
 
     init(media: MediaModel, target: AnyObject, defaults: UserDefaults = .standard) {
@@ -31,6 +32,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             item.representedObject = key
             return item
         }
+        words.target = self
+        words.action = #selector(flip)
+        words.representedObject = "islandLyrics"
+        words.indentationLevel = 1
         song.view = header
         blocked.view = note
         connect.target = target
@@ -45,6 +50,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             command("Lock Screen Preview", #selector(AftertoneDelegate.showLock)),
             .separator(),
             option("Notch Island", "islandEnabled"),
+            words,
             option("Beat Glow", "glowEnabled"),
             option("Desktop Scene", "desktopShown"),
             .separator(),
@@ -63,6 +69,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         for item in menu.items {
             if let key = item.representedObject as? String { item.state = defaults.bool(forKey: key) ? .on : .off }
         }
+        words.isEnabled = defaults.bool(forKey: "islandEnabled")
+        words.toolTip = defaults.bool(forKey: "lyricsEnabled") ? nil : "For the words of online songs, turn on Find Lyrics Online in Lyrics settings."
         update()
     }
 

@@ -164,7 +164,7 @@ final class OverlayController {
         let defaults = UserDefaults.standard
         defaults.register(defaults: [
             "islandEnabled": true, "islandShape": "Classic",
-            "islandTimer": true, "islandNotes": true, "islandSongName": true, "islandLyrics": true, "islandSwipe": true,
+            "islandTimer": true, "islandNotes": true, "islandSongName": true, "islandSwipe": true,
             "lyricsBackground": "Black", "lyricsScatter": 0.35,
             "desktopStyle": "Turntable", "lockRecord": true
         ])
