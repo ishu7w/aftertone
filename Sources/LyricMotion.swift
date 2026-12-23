@@ -138,7 +138,12 @@ struct SmoothPath {
         self.values = values
         let count = times.count
         guard count > 1 else { slopes = Array(repeating: 0, count: count); return }
-        let steps = (1..<count).map { (values[$0] - values[$0 - 1]) / max(0.001, times[$0] - times[$0 - 1]) }
+        // Written step by step: older compilers give up on this as one expression.
+        let steps: [Double] = (1..<count).map { (index: Int) -> Double in
+            let rise: Double = values[index] - values[index - 1]
+            let run: Double = times[index] - times[index - 1]
+            return rise / max(0.001, run)
+        }
         var slopes = [steps[0]]
         for index in 1..<max(1, count - 1) {
             let before = steps[index - 1], after = steps[index]
