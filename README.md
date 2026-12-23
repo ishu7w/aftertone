@@ -41,6 +41,14 @@ Aftertone is a native SwiftUI and AppKit menu bar player for **Spotify and Apple
 | **Sound** | Adjust five EQ bands or choose a preset. Apple Music uses its own equalizer. Spotify processing is experimental and opt-in. |
 | **Utilities** | Start a timer that counts down beside your music, jot down a note or open the calendar, weather and camera mirror from the Island. |
 
+## Download
+
+Get the disk image from the [Releases](https://github.com/ishu7w/aftertone/releases) page. It is built for Apple silicon and Intel Macs with **macOS 14 or later**.
+
+1. Open the disk image and drag Aftertone into Applications.
+2. Open Aftertone. It is not notarized by Apple, so macOS stops it the first time.
+3. Open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+
 ## Build and run
 
 Use **macOS 14 or later** and a recent version of Xcode Command Line Tools. If the tools are missing, run `xcode-select --install` and finish the installation first.
@@ -52,7 +60,7 @@ cd aftertone
 open .build/Aftertone.app
 ```
 
-The script builds for your Mac and signs the app locally. There are no third-party packages to install. This project is distributed as source. Locally packaged ZIPs do not carry an Apple notarization ticket.
+The script builds for your Mac and signs the app locally. There are no third-party packages to install.
 
 ### Upgrading from 0.4 or 0.5
 
@@ -120,7 +128,7 @@ See [Contributing](CONTRIBUTING.md) for the local workflow and pull request chec
 | `bash scripts/check-media.sh` | Test media, lyric timing, constellations, song name matching, beat detection, the flash limit, album colors, settings migration and Island layout. |
 | `./scripts/build.sh --debug` | Build an unoptimized app for debugging. |
 | `./scripts/build.sh --universal` | Build for Apple silicon and Intel in `.build/universal/`. |
-| `bash scripts/package.sh --local` | Run tests, verify both architectures and package a local ZIP with a checksum and separate debug symbols. |
+| `bash scripts/package.sh --local` | Run tests, verify both architectures and package a ZIP and a disk image with checksums and separate debug symbols. |
 
 GitHub Actions runs the local packaging checks on pushes and pull requests. The universal build includes Intel code. Runtime testing so far has been on Apple silicon.
 
