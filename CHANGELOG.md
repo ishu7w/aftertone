@@ -50,6 +50,7 @@
 
 - Beat Glow stops listening a few seconds after the music pauses, so the Mac can sleep. It rests while the display sleeps and recovers when macOS restarts its audio service.
 - Beat Glow uses far less power while another app keeps the speakers open without playing anything.
+- Beat Glow stays on as a steady light when macOS lets no sound through, and its settings show where to allow it. Before, it stayed dark without a word.
 - The limit of three bright flashes in any second now counts all displays and previews together.
 - The Spotify equalizer starts without holding up the app.
 - Song changes no longer interrupt animations. Covers, colors and lyric timing are prepared in the background.

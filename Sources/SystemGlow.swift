@@ -3,6 +3,7 @@ import CoreAudio
 import os
 
 protocol AudioLevelMeter: AnyObject {
+    var hasHeard: Bool { get }
     func setAnalyzing(_ enabled: Bool)
     func close()
 }
@@ -160,6 +161,8 @@ final class SystemAudioMeter: AudioLevelMeter {
             if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
         }
     }
+
+    var hasHeard: Bool { analysis?.withLockUnchecked { $0.analyzer.heardAnything } ?? false }
 
     func setAnalyzing(_ enabled: Bool) {
         analysis?.withLock { $0.enabled = enabled }

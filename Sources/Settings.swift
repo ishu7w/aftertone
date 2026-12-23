@@ -322,6 +322,11 @@ struct SettingsView: View {
     @ViewBuilder private var glow: some View {
         SettingsGroup(note: system.glowStatus) {
             ToggleRow("Beat Glow", "Light at the screen edges, moving to the beat", "waveform", "glowEnabled")
+            if system.glowHearsNothing {
+                SettingsRow(icon: "hand.raised.fill", title: "Let Aftertone Hear Your Music", detail: "Turn on Aftertone under System Audio Recording") {
+                    Button("Open Settings") { PrivacyPane.sound.open() }
+                }
+            }
         }
         SettingsGroup(title: "Style", note: "Choose a style to see it on your screen for a moment.") {
             VisualStylePicker(.glow, chose: system.previewGlow)

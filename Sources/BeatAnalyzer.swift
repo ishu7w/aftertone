@@ -98,6 +98,8 @@ struct BeatAnalyzer {
     }
 
     var hears: Bool { recent >= Self.silence }
+    // Even the quietest recording is not made of zeros alone.
+    private(set) var heardAnything = false
 
     mutating func process(_ samples: UnsafePointer<Float>, frames: Int, channels: Int, at time: Double) -> Reading {
         var reading = Reading()
@@ -126,6 +128,7 @@ struct BeatAnalyzer {
                 low = 0; lower = 0; mid = 0; high = 0
                 return reading
             }
+            if fullSum > 0 { heardAnything = true }
             let count = Float(end - frame)
             step(bass: sqrt(bassSum / count), crack: sqrt(crackSum / count), full: sqrt(fullSum / count),
                  interval: Float(Double(end - frame) / rate), at: time - Double(frames - end) / rate, into: &reading)

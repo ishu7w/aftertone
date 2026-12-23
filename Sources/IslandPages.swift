@@ -72,7 +72,7 @@ struct IslandNotice: View {
 
 // The place in System Settings where a permission can be given later.
 enum PrivacyPane: String {
-    case calendar = "Privacy_Calendars", camera = "Privacy_Camera", location = "Privacy_LocationServices"
+    case calendar = "Privacy_Calendars", camera = "Privacy_Camera", location = "Privacy_LocationServices", sound = "Privacy_AudioCapture"
 
     @MainActor func open() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?" + rawValue) else { return }

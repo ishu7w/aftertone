@@ -81,6 +81,27 @@ private final class FakeApp: NSRunningApplication, @unchecked Sendable {
     override var bundleIdentifier: String? { MediaSource.spotify.bundleIdentifier }
 }
 
+// Listens without an error, but hears only what the check gives it.
+private final class FakeMeter: AudioLevelMeter, @unchecked Sendable {
+    let send: @Sendable (BeatAnalyzer.Reading) -> Void
+    private(set) var closed = false
+    var hasHeard = false
+    init(_ send: @escaping @Sendable (BeatAnalyzer.Reading) -> Void) { self.send = send }
+    func setAnalyzing(_ enabled: Bool) {}
+    func close() { closed = true }
+}
+
+private final class Meters: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [FakeMeter] = []
+    var list: [FakeMeter] { lock.withLock { all } }
+    func open(_ send: @escaping @Sendable (BeatAnalyzer.Reading) -> Void) -> AudioLevelMeter {
+        let meter = FakeMeter(send)
+        lock.withLock { all.append(meter) }
+        return meter
+    }
+}
+
 private final class Remains { weak var media: MediaModel? }
 
 @MainActor
@@ -245,18 +266,53 @@ func checkCore() async throws {
     let before = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
     UserDefaults.standard.setVolatileDomain(["glowEnabled": true, "glowMotion": "Steady", "glowBrightness": 0.0, "soundEnabled": false],
                                             forName: UserDefaults.argumentDomain)
-    let system = SystemFeatures()
     func lights() -> Int { NSApp.windows.filter { $0.isVisible && $0.contentView is GlowView }.count }
-    system.refresh()
-    precondition(lights() == NSScreen.screens.count)
-    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
-    precondition(lights() == 0)
-    system.refresh()
-    precondition(lights() == 0)
-    NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
-    precondition(lights() == NSScreen.screens.count)
-    system.stop()
-    precondition(lights() == 0)
+    do {
+        let system = SystemFeatures()
+        system.refresh()
+        precondition(lights() == NSScreen.screens.count)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        precondition(lights() == 0)
+        system.refresh()
+        precondition(lights() == 0)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        precondition(lights() == NSScreen.screens.count)
+        system.stop()
+        precondition(lights() == 0)
+    }
+
+    // Without permission macOS sends silence instead of an error. The light then stays on, and the app says why.
+    UserDefaults.standard.setVolatileDomain(["glowEnabled": true, "glowMotion": "To the Beat", "glowBrightness": 0.02, "soundEnabled": false],
+                                            forName: UserDefaults.argumentDomain)
+    let meters = Meters()
+    let deaf = SystemFeatures(hearingTime: 0.4) { meters.open($0) }
+    func steady() -> Bool {
+        let views = NSApp.windows.compactMap { $0.isVisible ? $0.contentView as? GlowView : nil }
+        return !views.isEmpty && views.allSatisfy { ($0.layer?.sublayers ?? []).contains { $0.opacity > 0 } }
+    }
+    deaf.setMediaPlaying(true)
+    try await wait(0.2)
+    precondition(meters.list.count == 1 && !deaf.glowHearsNothing)
+    try await wait(0.5)
+    precondition(deaf.glowHearsNothing && steady() && deaf.glowStatus.contains("hears no sound"))
+    // It goes out with the music and comes back with it.
+    deaf.setMediaPlaying(false)
+    precondition(!steady())
+    deaf.setMediaPlaying(true)
+    precondition(steady())
+    // Coming back to the app listens again. The first sound returns the light to the beat, and later silence is only silence.
+    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+    try await wait(0.2)
+    precondition(meters.list.count == 2 && meters.list[0].closed && deaf.glowHearsNothing && steady())
+    meters.list[1].hasHeard = true
+    meters.list[1].send(BeatAnalyzer.Reading(level: 0))
+    try await wait(0.1)
+    precondition(!deaf.glowHearsNothing && !steady())
+    deaf.setMediaPlaying(false)
+    deaf.setMediaPlaying(true)
+    try await wait(0.6)
+    precondition(!deaf.glowHearsNothing && !steady())
+    deaf.stop()
     UserDefaults.standard.setVolatileDomain(before, forName: UserDefaults.argumentDomain)
 
     // Ten silent seconds are a long silence. It begins once, ends with the first sound, and short gaps do not count.
@@ -268,9 +324,9 @@ func checkCore() async throws {
     let still = [Float](repeating: 0, count: 4096)
     let tone: [Float] = (0..<4096).map { (index: Int) -> Float in index % 218 < 109 ? 0.02 : -0.02 }
     _ = listener.process(still, frames: 4096, channels: 1, at: 1)
-    precondition(!listener.hears)
+    precondition(!listener.hears && !listener.heardAnything)
     _ = listener.process(tone, frames: 4096, channels: 1, at: 1.085)
-    precondition(listener.hears)
+    precondition(listener.hears && listener.heardAnything)
 
     // Every output gets a picture that this version of macOS has, in any language.
     let builtIn = kAudioDeviceTransportTypeBuiltIn, usb = kAudioDeviceTransportTypeUSB
@@ -287,5 +343,5 @@ func checkCore() async throws {
     precondition(!Headphones.matches(name: "Wi-Fi Audio", source: nil, terminal: nil, wireless: false))
     let icons = outputs.map(\.icon) + ["airpods.gen3", "airpodspro", "airpodsmax", "headphones"]
     precondition(icons.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
-    print("Song changes while reading, busy and closed players, late covers, two viewers, seeking, refused commands, audio start, flash limit of previews, sleeping displays and output pictures checks passed.")
+    print("Song changes while reading, busy and closed players, late covers, two viewers, seeking, refused commands, audio start, flash limit of previews, sleeping displays, missing sound permission and output pictures checks passed.")
 }

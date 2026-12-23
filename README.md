@@ -58,6 +58,8 @@ The script builds for your Mac and signs the app locally. There are no third-par
 
 Quit the old app before launching 0.6. Settings, notes and imported lyrics stay in place. After an upgrade from 0.4 the main window opens once, then stays closed until you open it from the menu bar.
 
+After an update macOS asks again whether Aftertone may record system audio. Choose **Allow**, or Beat Glow cannot follow the music. You can change this later under **System Settings → Privacy & Security → Screen & System Audio Recording**.
+
 ### Upgrading from 0.3
 
 Quit the old app before launching the new one. Aftertone copies preferences on first launch and still reads older lyric files. Because the app identifier changed, macOS may ask for permissions again. If you used Open at Login, remove the old login item and enable the new one.

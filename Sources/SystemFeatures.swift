@@ -6,6 +6,8 @@ import os
 final class SystemFeatures: ObservableObject {
     private static let spotifyRouteLog = Logger(subsystem: "io.github.ishu7w.Aftertone", category: "SpotifyEQ")
     @Published private(set) var glowStatus = ""
+    // Music plays, but macOS lets no sound through to Beat Glow.
+    @Published private(set) var glowHearsNothing = false
     @Published private(set) var keyStatus = ""
     @Published private(set) var outputName = "System Output"
     @Published private(set) var outputIcon = "laptopcomputer"
@@ -26,6 +28,10 @@ final class SystemFeatures: ObservableObject {
     private var meterStartupNotice: Task<Void, Never>?
     private var meterStartupDelayed = false
     private var meterError: String?
+    private let openMeter: (@escaping @Sendable (BeatAnalyzer.Reading) -> Void) throws -> AudioLevelMeter
+    private let hearingTime: Double
+    private var hearingTask: Task<Void, Never>?
+    private var hasHeardMusic = false
     private var mediaPlaying: Bool?
     private var outputBusy = false
     private var quietTask: Task<Void, Never>?
@@ -62,7 +68,10 @@ final class SystemFeatures: ObservableObject {
     private var artworkCompanion = SystemFeatures.defaultTint.neighbor
     private lazy var keySamples = KeyboardSamples()
 
-    init() {
+    // The checks bring their own listener.
+    init(hearingTime: Double = 5, openMeter: @escaping (@escaping @Sendable (BeatAnalyzer.Reading) -> Void) throws -> AudioLevelMeter = SystemFeatures.systemMeter) {
+        self.hearingTime = hearingTime
+        self.openMeter = openMeter
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -75,6 +84,7 @@ final class SystemFeatures: ObservableObject {
                 self?.keyAccess = nil
                 self?.meterError = nil
                 self?.refresh()
+                self?.listenAgain()
                 if self?.soundStatus.hasPrefix("Connect Music") == true { self?.updateEqualizer(force: true) }
             }
         }
@@ -100,6 +110,15 @@ final class SystemFeatures: ObservableObject {
             let application = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if application?.bundleIdentifier == "com.spotify.client" {
                 Task { @MainActor in self?.updateSpotifyEqualizer() }
+            }
+        })
+        // Permission for sound is given in System Settings, so leaving it is the moment to try again.
+        macObservers.append(mac.addObserver(
+            forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let application = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if application?.bundleIdentifier == "com.apple.systempreferences" {
+                MainActor.assumeIsolated { self?.listenAgain() }
             }
         })
         // Nobody sees the light on a sleeping display, so it stops listening as well.
@@ -226,8 +245,31 @@ final class SystemFeatures: ObservableObject {
     private func closeMeter() {
         quietTask?.cancel()
         quietTask = nil
+        hearingTask?.cancel()
+        hearingTask = nil
         meter?.close()
         meter = nil
+    }
+
+    // Without permission macOS reports no error. It sends pure silence, so music that plays unheard is the only sign.
+    private func checkHearing() {
+        hearingTask?.cancel()
+        hearingTask = nil
+        guard meter != nil, mediaPlaying == true, !hasHeardMusic else { return }
+        hearingTask = Task { [weak self, hearingTime] in
+            try? await Task.sleep(for: .seconds(hearingTime))
+            guard !Task.isCancelled, let self else { return }
+            self.hearingTask = nil
+            guard let meter = self.meter, !meter.hasHeard, !self.glowHearsNothing else { return }
+            self.glowHearsNothing = true
+            self.refresh()
+        }
+    }
+
+    private func listenAgain() {
+        guard glowHearsNothing, !meterStart.running else { return }
+        closeMeter()
+        refresh()
     }
 
     func refresh() {
@@ -257,6 +299,7 @@ final class SystemFeatures: ObservableObject {
         let status: String
         if !enabled && !visible { status = "" }
         else if let meterError { status = "Steady glow · \(meterError)" }
+        else if reactive && glowHearsNothing { status = "The light stays steady because Aftertone hears no sound from this Mac." }
         else if reactive && meterStart.running {
             status = meterStartupDelayed ? "Steady glow · Still waiting for system audio." : "Connecting to system audio…"
         }
@@ -274,6 +317,11 @@ final class SystemFeatures: ObservableObject {
         }
     }
 
+    nonisolated private static func systemMeter(_ onReading: @escaping @Sendable (BeatAnalyzer.Reading) -> Void) throws -> AudioLevelMeter {
+        guard #available(macOS 14.2, *) else { throw CocoaError(.featureUnsupported) }
+        return try SystemAudioMeter(onReading: onReading)
+    }
+
     @available(macOS 14.2, *)
     private func startGlowMeter() {
         meterStartupNotice = Task { [weak self] in
@@ -282,8 +330,8 @@ final class SystemFeatures: ObservableObject {
             self.meterStartupDelayed = true
             self.refresh()
         }
-        meterStart.begin({ [weak self] in
-            try SystemAudioMeter { reading in
+        meterStart.begin({ [weak self, openMeter] in
+            try openMeter { reading in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.light(reading) } }
             }
         }, close: { $0.close() }, done: { [weak self] result in
@@ -294,6 +342,7 @@ final class SystemFeatures: ObservableObject {
                 case .success(let meter):
                     meter.setAnalyzing(self.mediaPlaying != false)
                     self.meter = meter
+                    self.checkHearing()
                 case .failure(let error): self.meterError = error.localizedDescription
                 }
             } else if case .success(let meter) = result {
@@ -326,6 +375,13 @@ final class SystemFeatures: ObservableObject {
     private func light(_ reading: BeatAnalyzer.Reading) {
         guard meter != nil, glowEnabledForSession, mediaPlaying != false,
               previewEnd <= ProcessInfo.processInfo.systemUptime else { return }
+        if !hasHeardMusic, meter?.hasHeard == true {
+            hasHeardMusic = true
+            if glowHearsNothing {
+                glowHearsNothing = false
+                refresh()
+            }
+        }
         let brightness = setting("glowBrightness", fallback: 0.6)
         // The beat is known before it is heard. Finding and drawing it takes about 25 ms of that time.
         let delay = max(0, outputLatency - 0.025)
@@ -343,6 +399,7 @@ final class SystemFeatures: ObservableObject {
         if locked || (defaults.bool(forKey: "glowEnabled") && defaults.string(forKey: "glowMotion") != "Steady") {
             refresh()
         }
+        checkHearing()
     }
 
     func setArtwork(_ image: NSImage?) {
@@ -692,7 +749,7 @@ final class SystemFeatures: ObservableObject {
         // Between beats the light is off. Without audio access it stays on at a steady level.
         let resting: CGFloat
         if !glowEnabledForSession { resting = 0 }
-        else if reactive, meter != nil || !wantsSound || (meterStart.running && !meterStartupDelayed) { resting = 0 }
+        else if reactive, !wantsSound || (!glowHearsNothing && (meter != nil || (meterStart.running && !meterStartupDelayed))) { resting = 0 }
         else { resting = brightness * 0.68 }
         let own = defaults.string(forKey: "glowColors") == "My Own"
         let tint = own ? NSColor(hue: setting("glowHue", fallback: 0.52), saturation: 0.68, brightness: 1, alpha: 1).inRGB : artworkTint
